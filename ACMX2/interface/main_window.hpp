@@ -507,6 +507,7 @@ class MainWindow : public QMainWindow {
     void publishRepeatStateToRunningProcess();
     void publishRuntimeSettingsToRunningProcess();
     [[nodiscard]] bool validateDeepDreamLaunch(QString &error) const;
+    void appendModelArguments(QStringList &arguments) const;
     void appendDeepDreamArguments(QStringList &arguments) const;
     [[nodiscard]] bool validateStableDiffusionLaunch(QString &error) const;
     void appendStableDiffusionArguments(QStringList &arguments) const;

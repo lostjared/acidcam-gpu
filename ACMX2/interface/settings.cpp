@@ -1211,6 +1211,20 @@ void SettingsWindow::init() {
     modelRow->addWidget(modelFileLineEdit);
     modelRow->addWidget(browseModelButton);
     displayGrid->addLayout(modelRow, r, 1);
+    if (activeBackend == acmx2::Backend::Acmxvk) {
+        model_scale_spin_box = new QDoubleSpinBox(this);
+        model_scale_spin_box->setDecimals(2);
+        model_scale_spin_box->setRange(0.05, 24.0);
+        model_scale_spin_box->setSingleStep(0.05);
+        model_scale_spin_box->setSuffix("x");
+        model_scale_spin_box->setToolTip(tr("Sets the model size when ACMXVK starts. 1x is the default size."));
+        model_scale_spin_box->setEnabled(enable3dCheckBox->isChecked());
+        connect(enable3dCheckBox, &QCheckBox::toggled, model_scale_spin_box, &QDoubleSpinBox::setEnabled);
+        auto *model_scale_label = new QLabel(tr("&Model Scale:"), this);
+        model_scale_label->setBuddy(model_scale_spin_box);
+        displayGrid->addWidget(model_scale_label, ++r, 0);
+        displayGrid->addWidget(model_scale_spin_box, r, 1);
+    }
     displayGrid->addWidget(useOnnxModelCheckBox, ++r, 0, 1, 2);
     onnxModelLabel = new QLabel("ONNX Model:", this);
     displayGrid->addWidget(onnxModelLabel, ++r, 0);
@@ -1650,6 +1664,10 @@ void SettingsWindow::loadUiState() {
     }
     enable3dCheckBox->setChecked(appSettings.value("interface/enable_3d", false).toBool());
     modelFileLineEdit->setText(appSettings.value("interface/model_file", "cube.mxmod.z").toString());
+    if (model_scale_spin_box) {
+        const double scale = appSettings.value("interface/acmxvk_model_scale", 1.0).toDouble();
+        model_scale_spin_box->setValue(scale >= model_scale_spin_box->minimum() && scale <= model_scale_spin_box->maximum() ? scale : 1.0);
+    }
     useOnnxModelCheckBox->setChecked(appSettings.value("interface/use_onnx_model", false).toBool());
     onnxModelFileLineEdit->setText(appSettings.value("interface/onnx_model_file", "").toString());
     onnxModelFileLineEdit->setEnabled(useOnnxModelCheckBox->isChecked());
@@ -1748,6 +1766,9 @@ void SettingsWindow::saveUiState() {
     }
     appSettings.setValue("interface/enable_3d", enable3dCheckBox->isChecked());
     appSettings.setValue("interface/model_file", modelFileLineEdit->text());
+    if (model_scale_spin_box) {
+        appSettings.setValue("interface/acmxvk_model_scale", model_scale_spin_box->value());
+    }
     appSettings.setValue("interface/use_onnx_model", useOnnxModelCheckBox->isChecked());
     appSettings.setValue("interface/onnx_model_file", onnxModelFileLineEdit->text());
 
