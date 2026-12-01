@@ -239,6 +239,7 @@ class SettingsWindow : public QDialog {
     QCheckBox *enable3dCheckBox;
     QCheckBox *useYuvCheckBox;
     QLineEdit *modelFileLineEdit;
+    QDoubleSpinBox *model_scale_spin_box = nullptr;
     QPushButton *browseModelButton;
     QLabel *onnxModelLabel = nullptr;
     QCheckBox *useOnnxModelCheckBox;

@@ -466,7 +466,7 @@ namespace acmxvk {
                     model_rotation_y_degrees = 0.0F;
                     model_rotation_z_degrees = 0.0F;
                     model_camera_distance = 0.0F;
-                    model_scale = 1.0F;
+                    model_scale = options.initial_model_scale;
                     model_view_rotation_degrees = 0.0F;
                     std::cout << "acmxvk: model view reset\n";
                 }
@@ -4551,10 +4551,11 @@ namespace acmxvk {
             input_model.setShaders(this, model_vertex_shader_path(options).string(), model_fragment_shader_path(options).string());
             model_effect_shader = model_fragment_shader_path(options);
             input_model.setBackfaceCulling(false);
+            model_scale = options.initial_model_scale;
             model_initialized = true;
             model_3d_active = true;
             model_last_render_time = std::chrono::steady_clock::now();
-            std::cout << "acmxvk: loaded 3D model: " << options.model_file << " (" << input_model.model().vertices().size() << " vertices, " << input_model.model().indexCount() << " indices; skybox camera centered; view rotation " << (model_auto_rotate ? "enabled" : "disabled") << ")\n";
+            std::cout << "acmxvk: loaded 3D model: " << options.model_file << " (" << input_model.model().vertices().size() << " vertices, " << input_model.model().indexCount() << " indices; skybox camera centered; model scale " << model_scale << "; view rotation " << (model_auto_rotate ? "enabled" : "disabled") << ")\n";
         } catch (...) {
             if (getDevice() != VK_NULL_HANDLE) {
                 vkDeviceWaitIdle(getDevice());
@@ -4744,7 +4745,7 @@ namespace acmxvk {
         if (!model_initialized || model_scale_oscillation_active) {
             return;
         }
-        model_scale = std::clamp(model_scale + amount, 0.05F, 20.0F);
+        model_scale = std::clamp(model_scale + amount, static_cast<float>(MIN_MODEL_SCALE), static_cast<float>(MAX_MODEL_SCALE));
         std::cout << "acmxvk: model scale " << model_scale << '\n';
     }
 

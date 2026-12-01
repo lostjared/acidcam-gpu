@@ -5579,6 +5579,21 @@ bool MainWindow::validateDeepDreamLaunch(QString &error) const {
     return true;
 }
 
+void MainWindow::appendModelArguments(QStringList &arguments) const {
+    if (!enable_3d) {
+        return;
+    }
+
+    arguments << "--enable-3d" << "--model" << model_file;
+    if (active_backend == acmx2::Backend::Acmxvk) {
+        const QSettings settings("LostSideDead", "acmx2");
+        const double scale = settings.value("interface/acmxvk_model_scale", 1.0).toDouble();
+        if (scale >= 0.05 && scale <= 24.0 && scale != 1.0) {
+            arguments << "--model-scale" << QString::number(scale);
+        }
+    }
+}
+
 void MainWindow::appendDeepDreamArguments(QStringList &arguments) const {
     if (!deep_dream_enabled || active_backend != acmx2::Backend::Acmxvk) {
         return;
@@ -6359,10 +6374,7 @@ void MainWindow::runSelected() {
         arguments << "--audio-warm-rate" << QString::number(audio_warm_rate, 'f', 2);
     }
 
-    if (enable_3d) {
-        arguments << "--enable-3d";
-        arguments << "--model" << model_file;
-    }
+    appendModelArguments(arguments);
 
     if (onnx_model_enabled && !onnx_model.isEmpty()) {
         arguments << "--onnx" << onnx_model;
@@ -6674,10 +6686,7 @@ bool MainWindow::buildRunArguments(QStringList &arguments, PendingAcmxvkAction r
         arguments << "--audio-warm-rate" << QString::number(audio_warm_rate, 'f', 2);
     }
 
-    if (enable_3d) {
-        arguments << "--enable-3d";
-        arguments << "--model" << model_file;
-    }
+    appendModelArguments(arguments);
 
     if (onnx_model_enabled && !onnx_model.isEmpty()) {
         arguments << "--onnx" << onnx_model;

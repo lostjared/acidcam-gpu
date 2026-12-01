@@ -60,13 +60,13 @@ These controls require `--enable-3d` and a model loaded with `--model`.
 | `A` / `D` | Look left or right | Active while automatic view rotation is disabled. Hold to move continuously. |
 | `=` or keypad `+` | Move backward along the view direction | Hold for continuous movement. The `=` key is the unshifted key commonly shared with `+`. |
 | `-` or keypad `-` | Move forward along the view direction | Hold for continuous movement. |
-| `Shift+=` / `Shift+-` | Increase or decrease model scale | Changes scale by `0.05`, between `0.05` and `20.0`. On most keyboards `Shift+=` is `+`. |
+| `Shift+=` / `Shift+-` | Increase or decrease model scale | Changes scale by `0.05`, between `0.05` and `24.0`. On most keyboards `Shift+=` is `+`. |
 | `1` / `2` | Increase or decrease movement sensitivity | Hold to adjust the 3D camera movement speed. |
 | `V` | Toggle automatic view rotation | Manual `W/A/S/D` look is suspended while this is active. |
 | `,` / `.` | Decrease or increase automatic rotation speed | Changes the speed by 5 degrees per second. |
 | `O` | Toggle camera-distance oscillation | While active, manual distance, scale, sensitivity, and mouse-wheel changes are suspended. |
 | `C` | Toggle three-axis model wave deformation | Applies ACMX2-compatible animated model deformation. |
-| `X` | Reset the model view | Restores the centered skybox view, default orientation, distance, and model scale. |
+| `X` | Reset the model view | Restores the centered skybox view, default orientation and distance, and the startup scale set by `--model-scale`. |
 | Left mouse drag | Look around | Also updates the mouse state exposed to shaders. |
 | Mouse wheel up/down | Move forward/backward along the view direction | Distance is clamped to the supported model-camera range. |
 

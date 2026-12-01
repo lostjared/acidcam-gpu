@@ -888,6 +888,15 @@ namespace acmxvk {
                 options.model_file = optionValue(index, argc, argv, option);
                 options.enable_3d = true;
             }
+            if (option == "--model-scale") {
+                option_handled = true;
+                const double scale = parseNumber(optionValue(index, argc, argv, option), option);
+                if (scale < MIN_MODEL_SCALE || scale > MAX_MODEL_SCALE) {
+                    throw std::runtime_error("--model-scale must be between 0.05 and 24");
+                }
+                options.initial_model_scale = static_cast<float>(scale);
+                options.enable_3d = true;
+            }
             if (option == "-H" || option == "--shader-index") {
                 option_handled = true;
                 options.shader_index = parseInteger(optionValue(index, argc, argv, option), option);
@@ -1746,7 +1755,8 @@ namespace acmxvk {
                << "3D model:\n"
                << "      --enable-3d             Map input frames onto a 3D model\n"
                << "      --model <file>          OBJ, MXMOD, or compressed MXMOD model\n"
-               << "                              Defaults to the bundled cube.obj\n\n"
+               << "                              Defaults to the bundled cube.obj\n"
+               << "      --model-scale <0.05..24>  Initial 3D model scale (default 1)\n\n"
                << "  --shader-pass <indices>     Mixed fragment/compute pre-pass chain\n"
                << "  --shader-pass-files <data>  ACMX2 length-prefixed shader filenames\n"
                << "  --playlist <file>           Shader or named multipass playlist\n\n"
