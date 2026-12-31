@@ -178,6 +178,9 @@
         "compute_test_hdr.comp.spv",
         "mandala_fractal.comp.spv",
         "mandala_lotus.comp.spv",
-        "mandala_crystal.comp.spv"
+        "mandala_crystal.comp.spv",
+        "audio_reactive.frag.spv",
+        "audio_spectrum.frag.spv",
+        "audio_history.frag.spv"
     ]
 }

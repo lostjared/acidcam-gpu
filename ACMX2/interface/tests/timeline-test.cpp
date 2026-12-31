@@ -25,7 +25,7 @@ int main(int argc, char **argv) {
     if (p.clips[0].out != 34 || p.clips[1].in != 34 || p.clips[1].shaders != c.shaders)
         return 2;
     const auto preview = p.range(20, 15);
-    if (preview.frames() != 15 || preview.clips.size() != 2 || preview.clips.first().in != 30 || preview.clips.last().out != 45)
+    if (preview.frames() != 15 || preview.clips.size() != 2 || preview.clips.first().in != 30 || preview.clips.last().out != 45 || preview.timeline_offset != 20 || preview.range(4, 8).timeline_offset != 24)
         return 3;
     Project converted = p;
     if (!converted.change_fps(60) || converted.frames() != 180 || converted.clips[0].out != converted.clips[1].in || !converted.change_fps(30))
@@ -95,6 +95,35 @@ int main(int argc, char **argv) {
         return 23;
     if (tool_command("My tools/ffmpeg", {"-i", "first clip.mov", "cut.mkv"}) != R"(> "My tools/ffmpeg" -i "first clip.mov" cut.mkv)")
         return 24;
+    // Earlier version 2 projects have no reactivity section.
+    const auto reload = [&](QJsonObject data) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(QJsonDocument(data).toJson());
+        file.close();
+        return load(file.fileName(), copy).isEmpty();
+    };
+    auto old = saved;
+    old.remove("reactivity");
+    if (!reload(old) || !copy.reactivity.arguments().isEmpty())
+        return 26;
+    auto &reaction = legacy.reactivity;
+    reaction.source = "file";
+    if (reaction.validate().isEmpty())
+        return 27;
+    reaction.file = temp.filePath("test audio.wav");
+    reaction.loop = reaction.audio_time = reaction.soundtrack = true;
+    reaction.buffers = 12;
+    reaction.sensitivity = 1.5;
+    const auto reactive = legacy.json(temp.path());
+    if (reactive["reactivity"].toObject()["file"] != "test audio.wav" || !reload(reactive) || copy.json(temp.path()) != reactive || !copy.reactivity.replace_audio())
+        return 28;
+    const auto options = copy.reactivity.arguments();
+    if (!options.contains("--use-source-audio") || !options.contains("--audio-time") || !options.contains("1.5") || !options.contains("12"))
+        return 29;
+    reaction.buffers = 65;
+    if (reload(legacy.json(temp.path())) || copy.json(temp.path()) != reactive)
+        return 30;
 
     // Optional integration run: ffmpeg, acmxvk, assets, video with audio, silent video, destination, [ONNX YAML].
     if (argc == 1)
@@ -145,6 +174,20 @@ int main(int argc, char **argv) {
         edit.clips[1].model = paths[7];
     }
     edit.clips.append(Clip{1, 0, 15});
+    if (edit.output.container == "mkv" || edit.output.container == "webm") {
+        edit.clips[1].shaders = QStringList{"audio_reactive.frag.spv"};
+        edit.clips[2].shaders = QStringList{"audio_spectrum.frag.spv"};
+        if (edit.output.container == "mkv") {
+            edit.reactivity.source = "file";
+            edit.reactivity.file = edit.media[0].path;
+            edit.reactivity.soundtrack = true;
+            edit.clips[1].mute = true;
+        } else {
+            edit.reactivity.source = "video";
+        }
+        if (check_audio_file(edit.media[1].path).isEmpty())
+            return 31;
+    }
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return 9;
     file.write(QJsonDocument(edit.json(temp.path())).toJson());
@@ -163,5 +206,8 @@ int main(int argc, char **argv) {
     }
     if (!console.contains("--headless") || !console.contains("acmxvk:") || !console.contains("frame=") || console.contains('\r'))
         return 25;
+    const int reactive_clips = edit.reactivity.external() ? 2 : edit.reactivity.source == "video" ? 1 : 0;
+    if (console.count("offline source-audio synchronization") != reactive_clips)
+        return 32;
     return 0;
 }

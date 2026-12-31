@@ -184,10 +184,10 @@ MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
   **Show encoder options** lists the extra option/value pairs accepted by
   the editor and the encoder's FFmpeg help. Processing uses 8-bit SDR inputs
   even when exporting to a higher bit depth.
-* **Audio** selects an encoder and, where applicable, bitrate. Sources are
-  normalized to 48 kHz stereo. Silent and muted sections keep their place.
-  Select **none** to omit audio. Projects without any unmuted audio sources
-  export video only.
+* **Audio** selects the [shader reactivity source](#timeline-audio-reactivity),
+  soundtrack encoder and bitrate. Sources are normalized to 48 kHz stereo.
+  Silent and muted sections keep their place. Select **none** to omit the
+  soundtrack. Projects without any unmuted audio sources export video only.
 * **Effects & history** can follow each clip, enable texture history for all
   effects or leave it to shaders that require it. Switching modes preserves
   clip choices. Set 1–64 history layers and the number of frames to skip
@@ -198,6 +198,33 @@ MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
 
 **Preview effects** uses the project processing settings with a silent
 H.264 preview up to 960×540. Only the final render uses the export codecs.
+
+### Timeline audio reactivity
+
+1. Open **Timeline Properties > Audio**. **Audio reactivity** defaults to
+   **Off**. Select **Source audio from each video** to follow each clip's
+   source trim, or **External audio file** and **Browse** to select a local
+   file. A video with no audio supplies no signal in source mode.
+2. An external file starts at timeline zero and continues across cuts.
+   Check **Loop the audio file** to repeat it. Otherwise its remaining
+   duration after the file ends is silent. By default the original video
+   audio stays in the export. **Use this file as the export soundtrack**
+   replaces it with the external file. Clip mute and the **none** encoder
+   silence the soundtrack while keeping shader analysis active.
+3. On a clip, search the bundled **Shader chain** library for `audio_`.
+   Add `audio_reactive` for a pulse and color shift, `audio_spectrum` for
+   frequency bands or `audio_history` for a scrolling spectrum. Custom
+   shaders can use the same ACMXVK audio uniforms. **Drive shader time
+   with audio amplitude** also affects shaders that animate using time.
+4. Use **Preview effects** to check the response at the playhead. The
+   monitor stays silent. Adjust sensitivity, warmup rate and FFT history
+   in **Audio**. Warmup and history restart at each cut and preview start.
+   The default warmup of zero applies full sensitivity immediately.
+
+Reactivity requires ACMXVK built with `-DAUDIO=ON`. The project references
+the external file by path. Keep it available or choose a new file before
+rendering. External audio uses a temporary 48 kHz stereo PCM file during
+rendering, about 11 MiB per minute.
 
 ### Timeline log
 

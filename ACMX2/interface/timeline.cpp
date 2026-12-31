@@ -86,6 +86,7 @@ namespace acmxvk::timeline {
 
     Project Project::range(int first, int count) const {
         Project part = *this;
+        part.timeline_offset += first;
         part.clips.clear();
         int offset = 0;
         for (Clip c : clips) {
@@ -97,6 +98,39 @@ namespace acmxvk::timeline {
             offset = end;
         }
         return part;
+    }
+
+    QString Reactivity::validate() const {
+        if (source != "off" && source != "video" && source != "file")
+            return "Unknown audio reactivity source.";
+        if (external() && file.isEmpty())
+            return "Choose a file for audio reactivity.";
+        if (!std::isfinite(sensitivity) || sensitivity < 0.1 || sensitivity > 5 || !std::isfinite(warm_rate) || warm_rate < 0 || warm_rate > 1000 || buffers < 0 || buffers > 64)
+            return "Invalid audio reactivity settings.";
+        return {};
+    }
+
+    QStringList Reactivity::arguments() const {
+        if (source == "off")
+            return {};
+        QStringList args{"--use-source-audio", "--sense", QString::number(sensitivity), "--audio-warm-rate", QString::number(warm_rate)};
+        if (audio_time)
+            args << "--audio-time";
+        if (buffers)
+            args << "--enable-audio-buffers" << QString::number(buffers);
+        return args;
+    }
+
+    QString check_audio_file(const QString &path) {
+        if (!QFileInfo(path).isFile())
+            return "Missing audio file. Choose a file in Timeline Properties > Audio.\n" + path;
+        const auto info = acmx2::media::probe(path, false);
+        if (!info)
+            return info.error + "\n" + path;
+        for (const auto &stream : info.json["streams"].toArray())
+            if (stream.toObject()["codec_type"] == "audio")
+                return {};
+        return "No audio track found in " + path;
     }
 
     QString read_media(const QString &path, Media &result) {
@@ -132,7 +166,9 @@ namespace acmxvk::timeline {
             files.append(relative(m.path));
         for (const Clip &c : clips)
             edits.append(QJsonObject{{"source", c.source}, {"in", c.in}, {"out", c.out}, {"shaders", QJsonArray::fromStringList(c.shaders)}, {"dnn", c.dnn}, {"model", relative(c.model)}, {"gpu", c.gpu}, {"history", c.history}, {"mute", c.mute}});
-        return {{"format", "acmxvk-timeline"}, {"version", 2}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}};
+        const auto &r = reactivity;
+        const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
+        return {{"format", "acmxvk-timeline"}, {"version", 2}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
     }
 
     QString load(const QString &path, Project &result) {
@@ -149,6 +185,21 @@ namespace acmxvk::timeline {
             const auto error = p.read_properties(obj);
             if (!error.isEmpty())
                 return error;
+            if (obj.contains("reactivity")) {
+                const auto audio = obj["reactivity"].toObject();
+                auto &r = p.reactivity;
+                r.source = audio["source"].toString();
+                r.file = file_path(base, audio["file"].toString());
+                r.sensitivity = audio["sensitivity"].toDouble();
+                r.warm_rate = audio["warm_rate"].toDouble(-1);
+                r.buffers = audio["buffers"].toInt(-1);
+                r.audio_time = audio["audio_time"].toBool();
+                r.loop = audio["loop"].toBool();
+                r.soundtrack = audio["soundtrack"].toBool();
+                const auto issue = r.validate();
+                if (!issue.isEmpty())
+                    return issue;
+            }
         }
         p.library = file_path(base, obj["library"].toString());
         p.fps = obj["fps"].toInt();
@@ -240,19 +291,29 @@ namespace acmxvk::timeline {
             return "Add at least one clip to the timeline.";
         const Output &settings = project.output;
         const Processing &fx = project.processing;
-        for (const auto &issue : {settings.validate(), fx.validate()})
+        const Reactivity &reaction = project.reactivity;
+        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate()})
             if (!issue.isEmpty())
                 return issue;
+        if (reaction.external()) {
+            const auto issue = check_audio_file(reaction.file);
+            if (!issue.isEmpty())
+                return issue;
+        }
         if (QFileInfo(destination).suffix().toLower() != settings.container)
             return "The file extension must match the selected output container.";
         if (QFileInfo::exists(destination))
             return "Choose a new output filename. The destination already exists.";
         QStringList available;
+        bool any_audio = false;
+        bool any_shaders = false;
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &clip = project.clips[i];
             const QString label = QString("Clip %1: ").arg(i + 1);
             if (clip.source < 0 || clip.source >= project.media.size() || !QFileInfo(project.media[clip.source].path).isFile())
                 return label + "source video unavailable.";
+            any_audio |= settings.audio != "none" && !clip.mute && (reaction.replace_audio() || project.media[clip.source].audio);
+            any_shaders |= !clip.shaders.isEmpty();
             const QString issue = validate_effects(clip);
             if (!issue.isEmpty())
                 return label + issue;
@@ -276,7 +337,8 @@ namespace acmxvk::timeline {
         const QDir work(scratch.path());
         const int warning_frames = settings.warning ? 4 * project.fps : 0;
         const auto needs_engine = [&](int i) { return project.clips[i].processed() || fx.mitigation || (i == 0 && settings.warning); };
-        int step = 0, total = project.clips.size() + 2;
+        const bool need_track = reaction.external() && (any_shaders || (reaction.soundtrack && any_audio));
+        int step = 0, total = project.clips.size() + 2 + int(need_track);
         for (int i = 0; i < project.clips.size(); ++i)
             total += needs_engine(i);
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
@@ -331,10 +393,6 @@ namespace acmxvk::timeline {
         const QString fps = QString::number(project.fps);
         const QStringList ffmpeg_options{"-nostdin", "-hide_banner", "-v", log ? "info" : "error", "-xerror"};
         QByteArray videos, audio;
-        bool any_audio = false;
-        for (const Clip &clip : project.clips)
-            any_audio |= project.media[clip.source].audio && !clip.mute;
-        any_audio &= settings.audio != "none";
         // Check encoder availability, driver support and the muxer before processing a long edit.
         QStringList trial = ffmpeg_options;
         trial << "-f" << "lavfi" << "-i" << QString("color=s=%1x%2:r=%3").arg(project.size.width()).arg(project.size.height()).arg(fps);
@@ -344,6 +402,23 @@ namespace acmxvk::timeline {
         const QString test_error = run(tools.ffmpeg, trial, "Checking " + settings.encoder + " export settings");
         if (!test_error.isEmpty())
             return test_error;
+        const auto samples = [&](int frames) { return qint64(frames) * 48000 / project.fps; };
+        const auto audio_options = [&](const QString &stream, int skip, int length) {
+            const auto filter = QString("aresample=48000:async=1:first_pts=0,atrim=start_sample=%2,asetpts=N/SR/TB,apad=whole_len=%1,atrim=end_sample=%1").arg(samples(length)).arg(samples(skip));
+            return QStringList{"-map", stream, "-af", filter, "-ac", "2", "-c:a", "pcm_s16le"};
+        };
+        // Decode once so looping and compressed-file seeking do not restart at
+        // cuts. The WAV contains only the requested project or preview range.
+        if (need_track) {
+            QStringList track = ffmpeg_options;
+            if (reaction.loop)
+                track << "-stream_loop" << "-1";
+            track << "-i" << reaction.file << audio_options("0:a:0", project.timeline_offset, project.frames()) << "-rf64" << "auto" << "reaction.wav";
+            const auto issue = run(tools.ffmpeg, track, "Preparing audio reactivity  /  " + QFileInfo(reaction.file).fileName());
+            if (!issue.isEmpty())
+                return issue;
+        }
+        int timeline_frame = 0;
         for (int i = 0; i < project.clips.size(); ++i) {
             const Clip &c = project.clips[i];
             const Media &m = project.media[c.source];
@@ -359,15 +434,27 @@ namespace acmxvk::timeline {
             const int seek = std::max(0, c.in / project.fps - 1);
             const int skip = c.in - seek * project.fps;
             prepare << "-ss" << QString::number(seek) << "-i" << m.path;
-            const bool silent = !m.audio || c.mute;
+            const bool react = !c.shaders.isEmpty() && (reaction.external() || (reaction.source == "video" && m.audio));
+            const bool silent = c.mute || (!m.audio && !reaction.replace_audio());
+            const bool use_track = (react && reaction.external()) || (any_audio && !silent && reaction.replace_audio());
+            if (use_track)
+                prepare << "-ss" << seconds(timeline_frame, project.fps) << "-i" << "reaction.wav";
+            timeline_frame += c.frames();
             if (any_audio && silent)
                 prepare << "-f" << "lavfi" << "-i" << "anullsrc=r=48000:cl=stereo";
             // Normalize once at the project clock. Pad the fractional last frame at EOF.
             const QString vf = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,setpts=PTS-STARTPTS,%3,setsar=1,format=yuv420p").arg(fps).arg(skip).arg(fx.scale_filter(project.size));
-            prepare << "-map" << "0:V:0" << "-vf" << vf << "-frames:v" << QString::number(c.frames()) << "-c:v" << "ffv1" << input;
+            prepare << "-map" << "0:V:0" << "-vf" << vf << "-frames:v" << QString::number(c.frames()) << "-c:v" << "ffv1";
+            // The engine's offline source-audio mode follows decoded video
+            // timestamps. Its input is independent of the exported soundtrack.
+            if (react)
+                prepare << audio_options(reaction.external() ? "1:a:0" : "0:a:0", reaction.external() ? 0 : skip, c.frames());
+            prepare << input;
             if (any_audio) {
-                const qint64 samples = qint64(c.frames()) * 48000 / project.fps;
-                prepare << "-map" << (silent ? "1:a:0" : "0:a:0") << "-af" << QString("aresample=48000:async=1:first_pts=0,atrim=start_sample=%2,asetpts=N/SR/TB,apad=whole_len=%1,atrim=end_sample=%1").arg(samples).arg(silent ? 0 : skip * 48000 / project.fps) << "-ac" << "2" << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << sound;
+                QString stream = reaction.replace_audio() ? "1:a:0" : "0:a:0";
+                if (silent)
+                    stream = use_track ? "2:a:0" : "1:a:0";
+                prepare << audio_options(stream, silent || reaction.replace_audio() ? 0 : skip, c.frames()) << "-rf64" << "auto" << sound;
             }
             QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
             if (!error.isEmpty())
@@ -377,6 +464,8 @@ namespace acmxvk::timeline {
                 // --use-source-fps is a real-time playback clock that can discard late DNN frames.
                 QStringList args{"--headless", "--constant-frame-rate", "--no-drop", "--mute-output", "--fps", fps, "--disable-counter", "-i", input, "-o", output, "--encode-codec", "ffv1"};
                 args += effect_arguments(c, project.library, tools.assets, fx);
+                if (react)
+                    args += reaction.arguments();
                 if (i == 0 && settings.warning)
                     args << "--photosensitivity-warning";
                 error = run(tools.acmxvk, args, "Processing  /  " + label);

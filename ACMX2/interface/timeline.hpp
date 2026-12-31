@@ -76,6 +76,22 @@ namespace acmxvk::timeline {
     QStringList pixel_formats(const QString &encoder);
     QStringList encoder_parameters();
 
+    struct Reactivity {
+        QString source = "off";
+        QString file;
+        double sensitivity = 1.0;
+        double warm_rate = 0.0;
+        int buffers = 0;
+        bool audio_time = false;
+        bool loop = false;
+        bool soundtrack = false;
+
+        bool external() const { return source == "file"; }
+        bool replace_audio() const { return external() && soundtrack; }
+        QString validate() const;
+        QStringList arguments() const;
+    };
+
     struct Project {
         QVector<Media> media;
         QVector<Clip> clips;
@@ -84,6 +100,8 @@ namespace acmxvk::timeline {
         QSize size{1280, 720};
         Output output;
         Processing processing;
+        Reactivity reactivity;
+        int timeline_offset = 0; // Original start frame of a preview cut.
         QString read_properties(const QJsonObject &object);
         int source_frames(int index) const;
         int start(int index) const;
@@ -103,6 +121,7 @@ namespace acmxvk::timeline {
 
     QString timecode(int frame, int fps);
     QString read_media(const QString &path, Media &result);
+    QString check_audio_file(const QString &path);
     QString load(const QString &path, Project &result);
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});
     using Progress = std::function<void(int, int, const QString &)>;

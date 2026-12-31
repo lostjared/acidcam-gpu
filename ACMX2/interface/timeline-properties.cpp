@@ -186,7 +186,66 @@ namespace acmxvk::timeline {
         auto *audio = choices(sound, "Audio encoder", {}, {});
         auto *kbps = number(sound, "Audio bitrate", 32, 320, o.audio_kbps);
         kbps->setSuffix(" kb/s");
-        sound->addRow(note("Choose none to omit the soundtrack. Otherwise unmuted audio is mixed down to stereo at 48 kHz. Muted and silent clips keep their place. A timeline with no audible sources exports video only."));
+        sound->addRow(note("Export uses 48 kHz stereo. Muting clips or choosing none affects the soundtrack only."));
+        const auto &reaction = project.reactivity;
+        auto *source = choices(sound, "Audio reactivity", {}, {});
+        source->addItem("Off", "off");
+        source->addItem("Source audio from each video", "video");
+        source->addItem("External audio file", "file");
+        source->setCurrentIndex(source->findData(reaction.source));
+        auto *file = new QLineEdit(reaction.file);
+        file->setReadOnly(true);
+        file->setPlaceholderText("Choose a file for shader reactivity");
+        file->setToolTip(file->text());
+        auto *browse = new QPushButton("Browse...");
+        auto *fileRow = new QHBoxLayout;
+        fileRow->addWidget(file, 1);
+        fileRow->addWidget(browse);
+        sound->addRow("Audio file", fileRow);
+        QObject::connect(browse, &QPushButton::clicked, &dialog, [&] {
+            const QString path = QFileDialog::getOpenFileName(&dialog, "Choose audio for shader reactivity", file->text(), "Audio files (*.wav *.flac *.mp3 *.ogg *.opus *.m4a *.aac *.aif *.aiff *.wma);;All files (*)");
+            if (!path.isEmpty()) {
+                file->setText(path);
+                file->setToolTip(path);
+            }
+        });
+        auto *loop = new QCheckBox("Loop the audio file");
+        loop->setChecked(reaction.loop);
+        sound->addRow("", loop);
+        auto *soundtrack = new QCheckBox("Use this file as the export soundtrack");
+        soundtrack->setChecked(reaction.soundtrack);
+        sound->addRow("", soundtrack);
+        auto *sensitivity = new QDoubleSpinBox;
+        sensitivity->setRange(0.1, 5.0);
+        sensitivity->setSingleStep(0.1);
+        sensitivity->setValue(reaction.sensitivity);
+        sound->addRow("Sensitivity", sensitivity);
+        auto *warm = new QDoubleSpinBox;
+        warm->setRange(0, 1000);
+        warm->setSingleStep(0.1);
+        warm->setSpecialValueText("No warmup");
+        warm->setToolTip("Ramp up the response at each cut. A rate of 0.5 reaches full strength in two seconds.");
+        warm->setValue(reaction.warm_rate);
+        sound->addRow("Warmup rate", warm);
+        auto *buffers = number(sound, "FFT history", 0, 64, reaction.buffers);
+        buffers->setSpecialValueText("Automatic");
+        auto *audioTime = new QCheckBox("Drive shader time with audio amplitude");
+        audioTime->setChecked(reaction.audio_time);
+        sound->addRow("", audioTime);
+        sound->addRow(note("Add an audio shader such as audio_reactive to a clip. Video audio follows trims. An external file starts at the beginning of the timeline and continues across cuts."));
+        const auto source_changed = [&] {
+            const bool external = source->currentData() == "file";
+            const bool enabled = source->currentData() != "off";
+            file->setEnabled(external);
+            browse->setEnabled(external);
+            loop->setEnabled(external);
+            soundtrack->setEnabled(external && audio->currentText() != "none");
+            sensitivity->setEnabled(enabled);
+            warm->setEnabled(enabled);
+            buffers->setEnabled(enabled);
+            audioTime->setEnabled(enabled);
+        };
+        QObject::connect(source, &QComboBox::currentTextChanged, &dialog, source_changed);
 
         auto *effects = page(tabs, "Effects && history");
         auto *history = choices(effects, "Texture history", {}, {});
@@ -240,7 +299,10 @@ namespace acmxvk::timeline {
             quality->setEnabled(mode->currentData() == "quality");
             bitrate->setEnabled(mode->currentData() == "bitrate");
         };
-        const auto audio_changed = [&] { kbps->setEnabled(audio->currentText() == "aac" || audio->currentText().startsWith("lib")); };
+        const auto audio_changed = [&] {
+            kbps->setEnabled(audio->currentText() == "aac" || audio->currentText().startsWith("lib"));
+            source_changed();
+        };
         const auto encoder_changed = [&] {
             const auto name = encoder->currentText();
             const bool original = name == o.encoder;
@@ -334,6 +396,22 @@ namespace acmxvk::timeline {
             out.parameters = parameters->text().simplified();
             out.key_interval = keyInterval->value();
             out.warning = warning->isChecked();
+            auto &r = changed.reactivity;
+            r.source = source->currentData().toString();
+            r.file = file->text();
+            r.sensitivity = sensitivity->value();
+            r.warm_rate = warm->value();
+            r.buffers = buffers->value();
+            r.audio_time = audioTime->isChecked();
+            r.loop = loop->isChecked();
+            r.soundtrack = soundtrack->isChecked();
+            auto audioError = r.validate();
+            if (audioError.isEmpty() && r.external())
+                audioError = check_audio_file(r.file);
+            if (!audioError.isEmpty()) {
+                tabs->setCurrentWidget(sound->parentWidget());
+                return warn(audioError);
+            }
             auto &fx = changed.processing;
             fx.fit = fit->currentData().toString();
             fx.rotation = rotation->currentIndex() * 90;

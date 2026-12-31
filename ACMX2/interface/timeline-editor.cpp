@@ -122,7 +122,15 @@ namespace acmxvk::timeline {
                     if (inset)
                         p.drawPixmap(x + 4, 34, 94, 53, thumb);
                     band(93, 36, c.processed() ? QColor("#704078") : QColor("#303341"), effects(c));
-                    band(132, 30, c.mute || !m.audio ? QColor("#272d35") : QColor("#186050"), c.mute ? "Muted" : m.audio ? "Source audio" : "Silent");
+                    const auto &r = project.reactivity;
+                    const bool muted = c.mute || project.output.audio == "none";
+                    const bool audible = !muted && (m.audio || r.replace_audio());
+                    QString sound = muted ? "Muted" : r.replace_audio() ? basename(r.file) : m.audio ? "Source audio" : "Silent";
+                    if (!c.shaders.isEmpty() && r.external())
+                        sound += r.replace_audio() && audible ? "  /  Reactive" : "  /  FX: " + basename(r.file);
+                    else if (!c.shaders.isEmpty() && r.source == "video" && m.audio)
+                        sound += "  /  FX: source";
+                    band(132, 30, audible ? QColor("#186050") : QColor("#272d35"), sound);
                     if (i == selected || i == target) {
                         p.setPen(QPen(i == target ? QColor("#66e7db") : QColor("#ffd36b"), 2));
                         p.drawRect(x + 1, 32, std::max(0, w - 2), 129);
