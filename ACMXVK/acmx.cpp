@@ -156,6 +156,9 @@ int main(int argc, char **argv) {
         }
         if (options.check_deep_dream) {
 #ifdef ACMXVK_WITH_DEEP_DREAM
+            // The Qt launcher reads this probe through a pipe. On Windows the
+            // short report can stay buffered until LibTorch shuts down.
+            std::cout << std::unitbuf;
             return acmxvk::dream::probe(options.cuda_device, options.dream_model, options.dream_layer, options.dream_iterations, static_cast<float>(options.dream_strength), static_cast<float>(options.dream_feedback), static_cast<float>(options.dream_zoom), static_cast<float>(options.dream_rotation), options.dream_size, options.dream_fp16, options.dream_channel, options.dream_octaves, static_cast<float>(options.dream_octave_scale), options.dream_jitter, options.dream_smoothing, std::cout, std::cerr) ? EXIT_SUCCESS : EXIT_FAILURE;
 #else
             if (!options.dream_model.empty()) {

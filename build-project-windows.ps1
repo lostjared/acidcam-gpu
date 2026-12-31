@@ -7,6 +7,8 @@ param(
     [switch]$Cuda,
     [string]$CudaArchitectures = 'native',
     [switch]$Dnn,
+    [switch]$DeepDream,
+    [string]$TorchPrefix,
     [ValidateRange(1, 256)][int]$Jobs = 4
 )
 
@@ -23,6 +25,17 @@ if (-not $BuildRoot) { $BuildRoot = Join-Path $PSScriptRoot 'build\windows' }
 $BuildRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $prefix = "$BuildRoot\install"
 $packages = "$VcpkgRoot\installed\x64-windows"
+if ($DeepDream) {
+    if (-not $TorchPrefix) {
+        $TorchPrefix = "$VcpkgRoot\installed\x64-windows-libtorch-release"
+        if (-not (Test-Path "$TorchPrefix\share\torch\TorchConfig.cmake")) { $TorchPrefix = $packages }
+    }
+    if (-not (Test-Path "$TorchPrefix\share\torch\TorchConfig.cmake") -or
+        -not (Test-Path "$TorchPrefix\bin\torch_cuda.dll")) {
+        throw 'Use -TorchPrefix to select a CUDA-enabled vcpkg LibTorch installation.'
+    }
+    $TorchPrefix = (Resolve-Path -LiteralPath $TorchPrefix).Path
+}
 $pkgconf = "$packages\tools\pkgconf\pkgconf.exe"
 $deployQt = "$packages\tools\Qt6\bin\windeployqt.exe"
 foreach ($tool in @('cmake', 'ninja', 'cl', 'glslc', $pkgconf, $deployQt)) {
@@ -32,11 +45,19 @@ foreach ($tool in @('cmake', 'ninja', 'cl', 'glslc', $pkgconf, $deployQt)) {
 function Invoke-AcmxBuild {
     param([string]$Source, [string[]]$Options = @())
     $dir = Join-Path $BuildRoot (Split-Path $Source -Leaf)
+    $prefixPath = "$prefix;$DependencyPrefix"
+    if ($Source -eq 'ACMXVK') {
+        $Options += "-DWITH_DEEP_DREAM=$($DeepDream.IsPresent)"
+        if ($DeepDream) {
+            $prefixPath += ";$TorchPrefix"
+            $Options += @("-DTorch_DIR=$TorchPrefix\share\torch", "-DCaffe2_DIR=$TorchPrefix\share\Caffe2")
+        }
+    }
     $configure = @(
         '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=cl'
         "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot\scripts\buildsystems\vcpkg.cmake"
         '-DVCPKG_TARGET_TRIPLET=x64-windows'
-        "-DCMAKE_PREFIX_PATH=$prefix;$DependencyPrefix"
+        "-DCMAKE_PREFIX_PATH=$prefixPath"
         "-DCMAKE_INSTALL_PREFIX=$prefix"
     )
     if ($Source -ne 'ACMX2/interface/midi-map') {
@@ -46,6 +67,16 @@ function Invoke-AcmxBuild {
     if ($LASTEXITCODE) { throw "Configuration failed for $Source" }
     cmake --build $dir --parallel $Jobs
     if ($LASTEXITCODE) { throw "Build failed for $Source" }
+    if ($Source -eq 'ACMXVK' -and $DeepDream -and $TorchPrefix -ne $packages) {
+        # vcpkg app-local only searches the main triplet. Stage the separate
+        # LibTorch runtime without replacing shared OpenCV or Qt dependencies.
+        $runtime = @('torch*.dll', 'c10*.dll', 'caffe2_nvrtc.dll', 'fbgemm.dll', 'asmjit.dll',
+                     'magma*.dll', 'mimalloc*.dll', 'openblas.dll', 'liblapack.dll', 'sleef*.dll')
+        Get-ChildItem -Path "$TorchPrefix\bin\*.dll" -Include $runtime -File |
+            Copy-Item -Destination $dir -Force
+        Get-ChildItem -Path "$DependencyPrefix\bin\*.dll" -Include 'libgfortran*.dll', 'libgcc_s*.dll', 'libquadmath*.dll', 'libwinpthread*.dll' -File |
+            Copy-Item -Destination $dir -Force
+    }
     cmake --install $dir
     if ($LASTEXITCODE) { throw "Install failed for $Source" }
 

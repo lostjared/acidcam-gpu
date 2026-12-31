@@ -367,6 +367,24 @@ and OpenCV DNN using the default dependency prefix above, run
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build-project-windows.ps1 -VcpkgRoot C:\vcpkg -Cuda -Dnn
 ```
 
+For **ACMXVK Deep Dream**, add `-DeepDream` to the build command. This needs
+CUDA-enabled LibTorch and OpenCV with `cudaarithm` and `cudawarping`. The
+script looks for LibTorch in vcpkg's `installed\x64-windows-libtorch-release`
+and then `installed\x64-windows`. Use `-TorchPrefix` to specify a different
+vcpkg triplet directory containing `share\torch\TorchConfig.cmake` and
+`bin\torch_cuda.dll`. Keep the CUDA toolkit runtime directories on `PATH`.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build-project-windows.ps1 -VcpkgRoot C:\vcpkg -Cuda -Dnn -DeepDream
+.\build\windows\install\bin\acmxvk.exe --check-deep-dream
+```
+
+The probe reports CUDA device and autograd support. Add `--dream-model`
+followed by a trusted [exported VGG16 or Inception V3 model](ACMXVK/README.md#deep-dream-support)
+to test gradient ascent. In the launcher, select **Backend > ACMXVK** and
+**Session > Deep Dream Settings** to choose the model. Deep Dream uses
+CUDA independently of the optional `-Cuda` filters and `-Dnn` effects.
+
 Use a fresh `-BuildRoot` when switching toolchains or dependency prefixes.
 For individual backend builds, see the [ACMX2 MSYS2 guide](ACMX2/README.md#windows-msys2-ucrt64)
 and [ACMXVK MSVC guide](ACMXVK/README.md#windows-msvc-and-vcpkg).
@@ -380,7 +398,7 @@ the components needed by the target system:
 | --- | --- | --- |
 | acidcam-gpu filters | `-DWITH_CUDA=ON` | NVIDIA CUDA Toolkit and CUDA-enabled OpenCV |
 | OpenCV DNN effects | `-DWITH_OPENCV_DNN=ON` | OpenCV DNN; ACMX2 additionally requires yaml-cpp |
-| Deep Dream (ACMXVK) | `-DWITH_DEEP_DREAM=ON` | NVIDIA CUDA, cuDNN, and CUDA-enabled LibTorch |
+| Deep Dream (ACMXVK) | `-DWITH_DEEP_DREAM=ON` | NVIDIA CUDA, CUDA-enabled LibTorch, and OpenCV CUDA modules |
 | Stable Diffusion (ACMXVK) | `-DWITH_STABLE_DIFFUSION=ON` | libcurl and a compatible local `sd-server`; jsoncpp is an ACMXVK core dependency |
 | Audio / MIDI | `-DAUDIO=ON`, `-DMIDI=ON` | RtAudio / RtMidi and the backend's media dependencies |
 
