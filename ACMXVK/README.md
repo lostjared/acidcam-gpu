@@ -119,7 +119,8 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
 2. Open **Timeline Properties** to choose an output size, frame rate, codecs
    and effect settings. The ruler shows
    `hours:minutes:seconds:frames`. Drag along the ruler to scrub, step one frame
-   at a time, or use **Play** to review the sources. The monitor is silent.
+   at a time, or use **Play** to review the sources with the project's
+   soundtrack. **Pause** keeps the current frame. Scrubbing is silent.
 3. Click **Split at playhead** (`Ctrl+K`) at the start and end of the portion to
    change. Each section inherits its previous effects. **In** and **Out** trim
    the selected clip in source frames at the project rate, with Out excluded.
@@ -155,11 +156,15 @@ Projects support up to 24 hours. Allow disk space beside the destination for
 lossless FFV1 intermediates, which can be substantially larger than the input.
 
 The editor needs a recent **FFmpeg executable** with FFV1, libx264 for
-previews, the selected export encoders and the `-readrate_initial_burst`
-playback option in addition to the FFmpeg
+previews and the selected export encoders in addition to the FFmpeg
 libraries linked by the interface. Put it on PATH or use **FFmpeg path**
 in the media bin. Windows also checks the application directory and
 `C:\msys64\ucrt64\bin`.
+
+The launcher uses SDL2 for audio monitoring when available at build time.
+Playback follows the audio device's clock and skips late video frames to
+stay in sync. If the device cannot open, the monitor continues silently
+and reports the reason in the log. This does not affect exported audio.
 
 ### Timeline Properties
 
@@ -196,8 +201,9 @@ MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
   controls shader time speed, CUDA device and buffer, and photosensitivity
   mitigation strength.
 
-**Preview effects** uses the project processing settings with a silent
-H.264 preview up to 960×540. Only the final render uses the export codecs.
+**Preview effects** uses the project processing settings with H.264 video
+up to 960×540 and 48 kHz stereo PCM when the project has audible sound.
+Only the final render uses the export codecs.
 
 ### Timeline audio reactivity
 
@@ -216,8 +222,9 @@ H.264 preview up to 960×540. Only the final render uses the export codecs.
    frequency bands or `audio_history` for a scrolling spectrum. Custom
    shaders can use the same ACMXVK audio uniforms. **Drive shader time
    with audio amplitude** also affects shaders that animate using time.
-4. Use **Preview effects** to check the response at the playhead. The
-   monitor stays silent. Adjust sensitivity, warmup rate and FFT history
+4. Use **Preview effects** to check the response at the playhead. Both
+   **Play** and **Preview effects** follow the export soundtrack selection,
+   including muted clips. Adjust sensitivity, warmup rate and FFT history
    in **Audio**. Warmup and history restart at each cut and preview start.
    The default warmup of zero applies full sensitivity immediately.
 

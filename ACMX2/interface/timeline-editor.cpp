@@ -1,5 +1,6 @@
 #include "timeline-editor.hpp"
 #include "shader-manifest.hpp"
+#include "timeline-playback.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <algorithm>
@@ -273,6 +274,7 @@ namespace acmxvk::timeline {
             QString thumbnail_path;
             QFuture<QString> worker;
             QProcess *decoder = nullptr;
+            Playback *playback = nullptr;
             QTemporaryDir previews;
             bool playing = false;
             bool rendering = false;
@@ -941,6 +943,12 @@ namespace acmxvk::timeline {
             debounce.stop();
             playing = false;
             play->setText("Play");
+            if (playback) {
+                playback->requestInterruption();
+                playback->wait();
+                playback->deleteLater();
+                playback = nullptr;
+            }
             if (decoder) {
                 decoder->disconnect(this);
                 decoder->kill();
@@ -953,40 +961,44 @@ namespace acmxvk::timeline {
             const int i = tracks->selected;
             if (i < 0)
                 return;
-            const Clip &clip = project.clips[i];
-            const int first = state.frame;
-            const int offset = first - project.start(i);
             const bool proxy = !file.isEmpty();
-            viewer->setTitle(proxy ? "Effects preview  /  silent" : "Source monitor  /  silent");
-            const int count = proxy ? std::min(5 * project.fps, project.frames() - first) : playing ? clip.frames() - offset : 1;
-            const QString path = proxy ? file : project.media[clip.source].path;
-            const int frame = proxy ? 0 : clip.in + offset;
-            const int seek = frame / project.fps;
-            const int skip = frame - seek * project.fps;
-            auto *proc = decoder = new QProcess(this);
-            QStringList args{"-nostdin", "-loglevel", "error"};
+            viewer->setTitle(proxy ? "Effects preview" : "Source monitor");
+            const auto display = [this](const QImage &image) {
+                monitor->setPixmap(QPixmap::fromImage(image.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            };
             if (playing) {
-                args << "-re";
-                if (skip)
-                    args << "-readrate_initial_burst" << QString::number(double(skip) / project.fps, 'f', 6);
+                auto *player = playback = new Playback(project, state.frame, file, tools.ffmpeg, this);
+                connect(player, &Playback::frameReady, this, [this, player, display](int frame, const QImage &image) {
+                    if (player == playback) {
+                        display(image);
+                        select(frame, false);
+                    }
+                });
+                connect(player, &Playback::message, console, &Console::append);
+                connect(player, &Playback::audioUnavailable, this, [this, player](const QString &reason) {
+                    if (player == playback) {
+                        status->setText("Playing without sound. " + reason);
+                        console->append(status->text());
+                    }
+                });
+                connect(player, &QThread::finished, this, [this, player, proxy] {
+                    if (player != playback)
+                        return;
+                    const QString error = player->error;
+                    stop_monitor();
+                    if (!error.isEmpty()) {
+                        status->setText("Playback failed. " + error);
+                        console->append(status->text());
+                    } else if (proxy)
+                        status->setText("Effects preview finished. Play and scrub show the unprocessed source.");
+                });
+                player->start();
+                return;
             }
-            args << "-ss" << QString::number(seek) << "-i" << path << "-map" << "0:V:0" << "-an" << "-vf" << QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2").arg(project.fps).arg(skip) << "-frames:v" << QString::number(count) << "-pix_fmt" << "rgb24" << "-f" << "rawvideo" << "pipe:1";
-            connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, frame = first]() mutable {
-                constexpr int bytes = 640 * 360 * 3;
-                while (proc->bytesAvailable() >= bytes) {
-                    const QByteArray rgb = proc->read(bytes);
-                    const QImage image(reinterpret_cast<const uchar *>(rgb.constData()), 640, 360, 640 * 3, QImage::Format_RGB888);
-                    monitor->setPixmap(QPixmap::fromImage(image.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
-                    if (playing)
-                        select(frame++, false);
-                }
-            });
-            // stdout carries raw RGB frames. Only stderr is console text.
-            connect(proc, &QProcess::readyReadStandardError, this, [this, proc] {
-                const auto errors = QString::fromLocal8Bit(proc->readAllStandardError()).trimmed();
-                console->append("Monitor: " + errors);
-                proc->setProperty("lastError", errors.right(300));
-            });
+            // Scrubbing only needs one image and never opens an audio device.
+            const Clip &clip = project.clips[i];
+            const auto args = monitor_video_args(project.media[clip.source].path, clip.in + state.frame - project.start(i), 1, project.fps);
+            auto *proc = decoder = new QProcess(this);
             connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {
                     console->append("Monitor: " + proc->errorString());
@@ -994,19 +1006,17 @@ namespace acmxvk::timeline {
                     stop_monitor();
                 }
             });
-            connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, proc, proxy, first, count](int code, QProcess::ExitStatus) {
+            connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this, proc, display](int code, QProcess::ExitStatus) {
                 decoder = nullptr;
                 proc->deleteLater();
-                if (code)
-                    monitor->setText(proc->property("lastError").toString());
-                if (!code && playing && !proxy && first + count < project.frames()) {
-                    select(first + count, false);
-                    show_video();
-                } else {
-                    stop_monitor();
-                    if (proxy)
-                        status->setText("Effects preview finished. Play and scrub show the unprocessed source.");
-                }
+                const auto errors = QString::fromLocal8Bit(proc->readAllStandardError()).trimmed();
+                if (!errors.isEmpty())
+                    console->append("Monitor: " + errors);
+                const auto rgb = proc->readAllStandardOutput();
+                if (code || rgb.size() != 640 * 360 * 3)
+                    monitor->setText(errors.isEmpty() ? "Could not decode frame." : errors.right(300));
+                else
+                    display(QImage(reinterpret_cast<const uchar *>(rgb.constData()), 640, 360, 640 * 3, QImage::Format_RGB888));
             });
             console->append(tool_command(tools.ffmpeg, args));
             proc->start(tools.ffmpeg, args);
@@ -1035,7 +1045,7 @@ namespace acmxvk::timeline {
                     QMessageBox::warning(this, "Preview", previews.errorString());
                     return;
                 }
-                destination = previews.filePath("preview.mp4");
+                destination = previews.filePath("preview.mkv");
                 QFile::remove(destination);
             } else {
                 const auto &out = project.output;
@@ -1048,7 +1058,8 @@ namespace acmxvk::timeline {
             Project job = preview ? project.range(state.frame, 5 * project.fps) : project;
             if (preview) {
                 job.output = Output{};
-                job.output.audio = "none";
+                job.output.container = "mkv";
+                job.output.audio = project.output.audio == "none" ? "none" : "pcm_s16le";
                 QSize scaled = job.size.boundedTo(QSize(960, 540));
                 scaled = job.size.scaled(scaled, Qt::KeepAspectRatio);
                 job.size = QSize(std::max(16, scaled.width() & ~1), std::max(16, scaled.height() & ~1));
@@ -1087,7 +1098,7 @@ namespace acmxvk::timeline {
                     }
                 } else if (preview) {
                     console->append("Preview ready");
-                    status->setText("Playing processed preview (silent)");
+                    status->setText("Playing processed preview");
                     playing = true;
                     play->setText("Pause");
                     show_video(destination);

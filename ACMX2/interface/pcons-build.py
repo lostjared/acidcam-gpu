@@ -94,6 +94,10 @@ def windows_icon_source(name: str, rc_file: Path, icon_file: Path):
     resource.depends(icon_file)
     return [resource]
 
+timeline_audio = project.find_package("sdl2")
+if timeline_audio is not None:
+    env.cxx.flags.append("-DACMX_TIMELINE_AUDIO")
+
 app = project.QtProgram(
     "acmx2_interface",
     env,
@@ -130,6 +134,7 @@ app = project.QtProgram(
         "timeline-output.cpp",
         "timeline-properties.cpp",
         "timeline-editor.cpp",
+        "timeline-playback.cpp",
         "uniform-reference.cpp",
         "qresource.qrc",
         *windows_icon_source(
@@ -138,7 +143,8 @@ app = project.QtProgram(
             project_dir / "win-icon.ico",
         ),
     ],
-    link=[qt.Widgets, qt.Gui, qt.Concurrent, qt.Network, qt.Core, ffmpeg],
+    link=[qt.Widgets, qt.Gui, qt.Concurrent, qt.Network, qt.Core, ffmpeg]
+    + ([timeline_audio] if timeline_audio is not None else []),
 )
 if platform.is_windows:
     app.private.link_flags.append("-mwindows")

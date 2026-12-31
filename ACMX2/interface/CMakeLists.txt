@@ -82,6 +82,7 @@ endif()
 # Media inspection uses the FFmpeg libraries directly so the interface does
 # not depend on a separately installed ffprobe executable.
 find_package(PkgConfig QUIET)
+find_package(SDL2 CONFIG QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(INTERFACE_FFMPEG QUIET IMPORTED_TARGET
         libavcodec libavformat libavutil)
@@ -136,6 +137,7 @@ set(LAUNCHER_GUI_HEADERS
     syntax.hpp
     timeline.hpp
     timeline-editor.hpp
+    timeline-playback.hpp
     uniform-reference.hpp
     version_info.hpp
 )
@@ -173,6 +175,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline-output.cpp
     timeline-properties.cpp
     timeline-editor.cpp
+    timeline-playback.cpp
     uniform-reference.cpp
 )
 
@@ -273,6 +276,18 @@ target_include_directories(acmx2_interface
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+# Audio monitoring is optional for standalone launcher builds.
+if(TARGET SDL2::SDL2)
+    target_link_libraries(acmx2_interface PRIVATE SDL2::SDL2)
+    target_compile_definitions(acmx2_interface PRIVATE ACMX_TIMELINE_AUDIO)
+elseif(PkgConfig_FOUND)
+    pkg_check_modules(TIMELINE_SDL QUIET IMPORTED_TARGET sdl2)
+    if(TARGET PkgConfig::TIMELINE_SDL)
+        target_link_libraries(acmx2_interface PRIVATE PkgConfig::TIMELINE_SDL)
+        target_compile_definitions(acmx2_interface PRIVATE ACMX_TIMELINE_AUDIO)
+    endif()
+endif()
 
 if(QT_VERSION_MAJOR EQUAL 6)
     target_link_libraries(acmx2_interface

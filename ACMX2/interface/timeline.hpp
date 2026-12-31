@@ -122,6 +122,7 @@ namespace acmxvk::timeline {
     QString timecode(int frame, int fps);
     QString read_media(const QString &path, Media &result);
     QString check_audio_file(const QString &path);
+    QString audio_filter(int skip, int length, int fps);
     QString load(const QString &path, Project &result);
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});
     using Progress = std::function<void(int, int, const QString &)>;

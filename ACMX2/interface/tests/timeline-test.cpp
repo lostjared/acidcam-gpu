@@ -11,6 +11,11 @@ using namespace acmxvk::timeline;
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    // Preview and export use the same sample boundaries, including after
+    // long seeks where 32-bit sample offsets would wrap.
+    const auto filter = audio_filter(24 * 60 * 60 * 15, 13, 24);
+    if (!filter.contains("atrim=start_sample=2592000000,") || !filter.contains("apad=whole_len=26000,atrim=end_sample=26000"))
+        return 33;
     Project p;
     p.media.append(Media{"sample.mp4", 5, true, QSize(320, 180)});
     Clip c;

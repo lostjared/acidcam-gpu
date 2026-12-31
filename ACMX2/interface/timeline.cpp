@@ -121,6 +121,11 @@ namespace acmxvk::timeline {
         return args;
     }
 
+    QString audio_filter(int skip, int length, int fps) {
+        const auto samples = [fps](int frames) { return qint64(frames) * 48000 / fps; };
+        return QString("aresample=48000:async=1:first_pts=0,atrim=start_sample=%2,asetpts=N/SR/TB,apad=whole_len=%1,atrim=end_sample=%1").arg(samples(length)).arg(samples(skip));
+    }
+
     QString check_audio_file(const QString &path) {
         if (!QFileInfo(path).isFile())
             return "Missing audio file. Choose a file in Timeline Properties > Audio.\n" + path;
@@ -402,10 +407,8 @@ namespace acmxvk::timeline {
         const QString test_error = run(tools.ffmpeg, trial, "Checking " + settings.encoder + " export settings");
         if (!test_error.isEmpty())
             return test_error;
-        const auto samples = [&](int frames) { return qint64(frames) * 48000 / project.fps; };
         const auto audio_options = [&](const QString &stream, int skip, int length) {
-            const auto filter = QString("aresample=48000:async=1:first_pts=0,atrim=start_sample=%2,asetpts=N/SR/TB,apad=whole_len=%1,atrim=end_sample=%1").arg(samples(length)).arg(samples(skip));
-            return QStringList{"-map", stream, "-af", filter, "-ac", "2", "-c:a", "pcm_s16le"};
+            return QStringList{"-map", stream, "-af", audio_filter(skip, length, project.fps), "-ac", "2", "-c:a", "pcm_s16le"};
         };
         // Decode once so looping and compressed-file seeking do not restart at
         // cuts. The WAV contains only the requested project or preview range.
