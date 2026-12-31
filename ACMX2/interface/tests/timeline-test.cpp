@@ -7,11 +7,89 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <iostream>
 
 using namespace acmxvk::timeline;
+
+static bool test_dream() {
+    QTemporaryDir temp;
+    // A tiny uncompressed source lets the real project loader probe both clips.
+    QFile source(temp.filePath("video.y4m"));
+    if (!source.open(QIODevice::WriteOnly))
+        return false;
+    source.write("YUV4MPEG2 W16 H16 F30:1 Ip A1:1 C420jpeg\n");
+    for (int i = 0; i < 6; ++i) {
+        source.write("FRAME\n");
+        source.write(QByteArray(384, '\0'));
+    }
+    source.close();
+    Project edit;
+    edit.media.append(Media{source.fileName(), 0.2, false, QSize(16, 16)});
+    Clip c{0, 0, 6};
+    auto &d = c.dream;
+    d.model_file = temp.filePath("dream model.pt");
+    d.layer = "Mixed_6c";
+    d.iterations = 3;
+    d.strength = 0.08;
+    d.feedback = 0.7;
+    if (c.processed() || effect_arguments(c, {}, {}).contains("--dream-model"))
+        return false;
+    d.enabled = true;
+    const auto args = effect_arguments(c, {}, {}).join(' ');
+    if (!c.processed() || !args.contains("passthrough.frag.spv") || !args.contains("--dream-layer Mixed_6c --dream-iterations 3 --dream-strength 0.08 --dream-feedback 0.7") || args.contains("--dream-headless"))
+        return false;
+    edit.clips.append(c);
+    if (!edit.split(3) || edit.clips[1].dream.model_file != d.model_file)
+        return false;
+    edit.clips[0].dream.enabled = false;
+    auto &second = edit.clips[1];
+    second.gpu = "1,2";
+    second.dream.gpu_filter_first = second.dream.deep_original = true;
+    const auto flags = effect_arguments(second, {}, {});
+    if (!flags.contains("--gpu-filter-before-dream") || !flags.contains("--dream-headless") || flags.contains("--deep-orig") || !second.dream.arguments(false).contains("--deep-orig"))
+        return false;
+    edit.beat_markers = {2, 5};
+    auto saved = edit.json(temp.path());
+    const auto clips = saved["clips"].toArray();
+    if (saved["version"].toInt() != 5 || clips.at(1).toObject()["dream"].toObject()["model"] != "dream model.pt")
+        return false;
+    Project copy;
+    const auto reload = [&](const QJsonObject &object) {
+        QFile file(temp.filePath("dream.acmxtimeline"));
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        file.write(QJsonDocument(object).toJson());
+        file.close();
+        return load(file.fileName(), copy).isEmpty();
+    };
+    if (!reload(saved) || copy.json(temp.path()) != saved || copy.clips[0].processed())
+        return false;
+    const auto preflight = [&](bool available) {
+        return render(copy, {{}, {}, {}, available}, temp.filePath("test.mp4"), true, {});
+    };
+    if (!preflight(true).contains("Clip 2: Deep Dream model unavailable") || !preflight(false).contains("WITH_DEEP_DREAM"))
+        return false;
+    PreviewCache cache;
+    cache.begin(preview_job(copy, 3), {});
+    if (!cache.active.matches(copy, {}))
+        return false;
+    copy.clips[1].dream.iterations++;
+    if (cache.active.matches(copy, {}))
+        return false;
+    copy.clips[1].dream.iterations--;
+    QFile model(d.model_file);
+    if (!model.open(QIODevice::WriteOnly) || cache.active.matches(copy, {}))
+        return false;
+    second.dream.feedback = 1;
+    if (reload(edit.json(temp.path())) || copy.json(temp.path()) != saved)
+        return false;
+    second.dream.feedback = 0.7;
+    second.dnn = "edge";
+    return !reload(edit.json(temp.path()));
+}
 
 static bool test_beats() {
     BeatOptions options;
@@ -224,6 +302,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_dream())
+        return 38;
     if (!test_beats())
         return 37;
     if (!test_audio_tracks())

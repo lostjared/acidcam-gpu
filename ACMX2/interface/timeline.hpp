@@ -1,5 +1,6 @@
 #pragma once
 
+#include "deep-dream-configuration.hpp"
 #include <QJsonObject>
 #include <QSize>
 #include <QStringList>
@@ -27,8 +28,9 @@ namespace acmxvk::timeline {
         QString gpu;
         bool history = false;
         bool mute = false;
+        DeepDreamConfiguration dream;
         int frames() const { return out - in; }
-        bool processed() const { return !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
+        bool processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
     };
 
     struct Output {
@@ -141,6 +143,7 @@ namespace acmxvk::timeline {
         QString acmxvk;
         QString assets;
         QString ffmpeg;
+        bool dream_available = true;
     };
 
     QString timecode(int frame, int fps);

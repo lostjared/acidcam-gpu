@@ -54,6 +54,10 @@ namespace acmxvk::timeline {
             } else if (clip.processed() || job.processing.mitigation) {
                 include(QDir(tools.assets).filePath("shaders/passthrough.frag.spv"));
             }
+            if (clip.dream.enabled) {
+                include(clip.dream.model_file);
+                include(clip.dream.model_file + ".json");
+            }
             if (!clip.dnn.isEmpty() && !dependencies.contains(clip.model)) {
                 include(clip.model);
                 // Generic ONNX configurations reference a separate model file.

@@ -106,6 +106,7 @@ app = project.QtProgram(
         "audio-window.cpp",
         "acmxvk-source-manifest.cpp",
         "custom-uniforms.cpp",
+        "deep-dream-configuration.cpp",
         "deep-dream-settings.cpp",
         "stable-diffusion-settings.cpp",
         "editor.cpp",

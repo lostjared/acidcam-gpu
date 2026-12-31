@@ -1481,7 +1481,7 @@ void MainWindow::initControls() {
             if (!error.isEmpty())
                 Log(error);
         }
-        acmxvk::timeline::open_editor(this, {exe, assets, {}}, library, video_file, chain);
+        acmxvk::timeline::open_editor(this, {exe, assets, {}, deep_dream_available}, library, video_file, chain);
     });
     cameraMenu = menuBarPtr->addMenu(tr("Session"));
     backendMenu = menuBarPtr->addMenu(tr("Backend"));
@@ -5627,32 +5627,8 @@ void MainWindow::appendModelArguments(QStringList &arguments) const {
 }
 
 void MainWindow::appendDeepDreamArguments(QStringList &arguments) const {
-    if (!deep_dream_enabled || active_backend != acmx2::Backend::Acmxvk) {
-        return;
-    }
-
-    arguments << "--dream-model" << deep_dream_model;
-    arguments << "--dream-layer" << deep_dream_layer;
-    arguments << "--dream-iterations" << QString::number(deep_dream_iterations);
-    arguments << "--dream-strength" << QString::number(deep_dream_strength, 'g', 12);
-    arguments << "--dream-feedback" << QString::number(deep_dream_feedback, 'g', 12);
-    arguments << "--dream-zoom" << QString::number(deep_dream_zoom, 'g', 12);
-    arguments << "--dream-rotation" << QString::number(deep_dream_rotation, 'g', 12);
-    arguments << "--dream-size" << QString::number(deep_dream_maximum_dimension);
-    if (deep_dream_fp16) {
-        arguments << "--dream-fp16";
-    }
-    arguments << "--dream-channel" << (deep_dream_channel < 0 ? QString("all") : QString::number(deep_dream_channel));
-    arguments << "--dream-octaves" << QString::number(deep_dream_octaves);
-    arguments << "--dream-octave-scale" << QString::number(deep_dream_octave_scale, 'g', 12);
-    arguments << "--dream-jitter" << QString::number(deep_dream_jitter);
-    arguments << "--dream-smoothing" << QString::number(deep_dream_smoothing);
-    if (deep_dream_gpu_filter_first) {
-        arguments << "--gpu-filter-before-dream";
-    }
-    if (deep_dream_original) {
-        arguments << "--deep-orig";
-    }
+    if (active_backend == acmx2::Backend::Acmxvk && deep_dream_enabled)
+        arguments << regular_deep_dream_configuration().arguments(false);
 }
 
 void MainWindow::menuStableDiffusionSettings() {

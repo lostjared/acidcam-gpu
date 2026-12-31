@@ -1,4 +1,5 @@
 #include "timeline-editor.hpp"
+#include "deep-dream-settings.hpp"
 #include "shader-manifest.hpp"
 #include "timeline-playback.hpp"
 #include "timeline-preview.hpp"
@@ -14,10 +15,14 @@ namespace acmxvk::timeline {
 
         QString effects(const Clip &clip) {
             QStringList names;
-            if (!clip.gpu.isEmpty())
-                names << "GPU " + clip.gpu;
             if (!clip.dnn.isEmpty())
                 names << clip.dnn.toUpper();
+            if (clip.dream.enabled && !clip.dream.gpu_filter_first)
+                names << "Dream " + clip.dream.layer;
+            if (!clip.gpu.isEmpty())
+                names << "GPU " + clip.gpu;
+            if (clip.dream.enabled && clip.dream.gpu_filter_first)
+                names << "Dream " + clip.dream.layer;
             for (const auto &shader : clip.shaders)
                 names << QFileInfo(shader).completeBaseName();
             return names.isEmpty() ? "Original" : names.join("  >  ");
@@ -443,6 +448,9 @@ namespace acmxvk::timeline {
             QComboBox *size = new QComboBox;
             QLineEdit *model = new QLineEdit;
             QLineEdit *gpu = new QLineEdit;
+            QCheckBox *dream_enabled = new QCheckBox("Enable Deep Dream");
+            QLabel *dream_summary = new QLabel;
+            QPushButton *clear_dream = nullptr;
             QCheckBox *mute = new QCheckBox("Mute clip");
             QCheckBox *history = new QCheckBox("Texture history");
             QSpinBox *in = new QSpinBox;
@@ -482,6 +490,7 @@ namespace acmxvk::timeline {
             void load_library();
             void filter_shaders();
             void inspect();
+            void configure_dream();
             void alter(const std::function<void(Clip &)> &action);
             void add_media(const QStringList &paths);
             void next_thumbnail();
@@ -806,6 +815,27 @@ namespace acmxvk::timeline {
             settings->addWidget(gpu);
             settings->addStretch();
             tabs->addTab(neural, "DNN / GPU");
+            auto *dream_page = new QWidget;
+            dream_page->setObjectName("effectsPage");
+            auto *dream_layout = new QVBoxLayout(dream_page);
+            dream_enabled->setStyleSheet("color:#dbe4ee;");
+            dream_layout->addWidget(dream_enabled);
+            dream_summary->setWordWrap(true);
+            dream_summary->setTextFormat(Qt::PlainText);
+            dream_layout->addWidget(dream_summary);
+            button(dream_layout, "Configure Deep Dream...", [this] { configure_dream(); });
+            clear_dream = button(dream_layout, "Clear settings", [this] { alter([](Clip &c) { c.dream = {}; }); });
+            auto *note = new QLabel(tools.dream_available ? "Feedback restarts at each cut and at the start of a processed preview." : "Rendering Deep Dream requires ACMXVK built with WITH_DEEP_DREAM=ON.");
+            note->setWordWrap(true);
+            dream_layout->addWidget(note);
+            dream_layout->addStretch();
+            tabs->addTab(dream_page, "Deep Dream");
+            connect(dream_enabled, &QCheckBox::clicked, this, [this](bool checked) {
+                if (checked && project.clips[tracks->selected].dream.model_file.isEmpty())
+                    configure_dream();
+                else
+                    alter([checked](Clip &c) { c.dream.enabled = checked; });
+            });
             right->addWidget(tabs);
             panes->addWidget(inspector);
             panes->setSizes({230, 650, 360});
@@ -844,6 +874,7 @@ namespace acmxvk::timeline {
                     c.dnn = copied.dnn;
                     c.model = copied.model;
                     c.gpu = copied.gpu;
+                    c.dream = copied.dream;
                     c.history = copied.history;
                 });
             });
@@ -974,11 +1005,17 @@ namespace acmxvk::timeline {
                     if (mode != c.dnn)
                         c.model.clear();
                     c.dnn = mode;
+                    if (!mode.isEmpty())
+                        c.dream.gpu_filter_first = false;
                 });
             });
             connect(gpu, &QLineEdit::editingFinished, this, [this] {
                 if (tracks->selected >= 0 && gpu->text() != project.clips[tracks->selected].gpu)
-                    alter([&](Clip &c) { c.gpu = gpu->text(); });
+                    alter([&](Clip &c) {
+                        c.gpu = gpu->text();
+                        if (c.gpu.isEmpty())
+                            c.dream.gpu_filter_first = false;
+                    });
             });
             debounce.setSingleShot(true);
             connect(&debounce, &QTimer::timeout, this, [this] { show_video(); });
@@ -1117,6 +1154,26 @@ namespace acmxvk::timeline {
             add_pass->setEnabled(count > 0);
         }
 
+        void Editor::configure_dream() {
+            stop_monitor();
+            const auto &clip = project.clips.at(tracks->selected);
+            auto settings = clip.dream;
+            if (settings.model_file.isEmpty()) {
+                settings.enabled = true;
+                const auto bundled = QDir(tools.assets).filePath("models/deep-dream-vgg16.pt");
+                if (QFileInfo(bundled).isFile())
+                    settings.model_file = bundled;
+            }
+            DeepDreamSettingsDialog dialog(!clip.gpu.isEmpty() && clip.dnn.isEmpty(), this, &settings);
+            dialog.setWindowTitle(QString("Clip %1  /  Deep Dream").arg(tracks->selected + 1));
+            if (dialog.exec() == QDialog::Accepted) {
+                const auto result = dialog.configuration();
+                alter([&](Clip &c) { c.dream = result; });
+            } else {
+                inspect();
+            }
+        }
+
         void Editor::inspect() {
             updating = true;
             const int i = tracks->selected;
@@ -1137,6 +1194,16 @@ namespace acmxvk::timeline {
                 model->setText(c.model);
                 model->setToolTip(c.model);
                 gpu->setText(c.gpu);
+                const auto &d = c.dream;
+                dream_enabled->setChecked(d.enabled);
+                clear_dream->setEnabled(!d.model_file.isEmpty());
+                dream_summary->setToolTip(d.model_file);
+                if (d.model_file.isEmpty()) {
+                    dream_summary->setText("Choose a TorchScript model and layer for this clip.");
+                } else {
+                    const auto temporal = d.deep_original ? QString("Independent frames") : QString("Feedback %1").arg(d.feedback);
+                    dream_summary->setText(QString("%1\nLayer %2  /  Iterations %3\nStrength %4  /  %5").arg(basename(d.model_file), d.layer).arg(d.iterations).arg(d.strength).arg(temporal));
+                }
                 for (const QString &name : c.shaders) {
                     auto *item = new QListWidgetItem(name, chain);
                     if (!shaders.contains(name)) {
@@ -1147,6 +1214,9 @@ namespace acmxvk::timeline {
                 chain->setCurrentRow(chain->count() - 1);
             } else {
                 inspector->setTitle("Select a clip");
+                dream_enabled->setChecked(false);
+                dream_summary->clear();
+                dream_summary->setToolTip({});
             }
             updating = false;
         }

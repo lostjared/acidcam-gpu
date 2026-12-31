@@ -57,7 +57,7 @@ namespace {
     };
 } // namespace
 
-DeepDreamSettingsDialog::DeepDreamSettingsDialog(bool gpu_filter_enabled, QWidget *parent) : QDialog(parent), gpu_filter_available(gpu_filter_enabled) {
+DeepDreamSettingsDialog::DeepDreamSettingsDialog(bool gpu_filter_enabled, QWidget *parent, const DeepDreamConfiguration *clip) : QDialog(parent), gpu_filter_available(gpu_filter_enabled), clip_mode(clip != nullptr) {
     setWindowTitle("Deep Dream Settings");
     setMinimumSize(560, 620);
 
@@ -77,8 +77,8 @@ DeepDreamSettingsDialog::DeepDreamSettingsDialog(bool gpu_filter_enabled, QWidge
     iterations_spin_box = new QSpinBox(this);
     iterations_spin_box->setRange(1, 100);
     strength_spin_box = new QDoubleSpinBox(this);
-    strength_spin_box->setRange(0.0001, 10.0);
     strength_spin_box->setDecimals(4);
+    strength_spin_box->setRange(0.0001, 10.0);
     strength_spin_box->setSingleStep(0.01);
     feedback_spin_box = new QDoubleSpinBox(this);
     feedback_spin_box->setRange(0.0, 0.99);
@@ -185,8 +185,22 @@ DeepDreamSettingsDialog::DeepDreamSettingsDialog(bool gpu_filter_enabled, QWidge
     connect(randomize_button, &QPushButton::clicked, this, &DeepDreamSettingsDialog::randomize_settings);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    load_ui_state();
+    if (clip) {
+        contents->setObjectName("clipDream");
+        contents->setStyleSheet("QWidget#clipDream {background:#141820;} QCheckBox {color:#dbe4ee;} QCheckBox:disabled {color:#8999ae;}");
+        buttons->button(QDialogButtonBox::Apply)->hide();
+        randomize_button->setToolTip("Generate a preset for this clip. Choose OK to keep it.");
+        deep_original_check_box->setText("Process frames independently");
+        deep_original_check_box->setToolTip("Ignore feedback, zoom and rotation in previews and renders.");
+        if (!gpu_filter_available)
+            gpu_filter_first_check_box->setToolTip("Requires GPU filter indices and no DNN on this clip.");
+        load_configuration(*clip);
+    } else {
+        load_ui_state();
+    }
     refresh_model_metadata(false);
+    if (clip)
+        layer_combo_box->setCurrentText(clip->layer);
     update_enabled_state();
     acmx2::applyCustomStyleIfEnabled(this);
 }
@@ -199,9 +213,10 @@ DeepDreamConfiguration DeepDreamSettingsDialog::configuration() const {
     result.iterations = iterations_spin_box->value();
     result.strength = strength_spin_box->value();
     result.deep_original = deep_original_check_box->isChecked();
-    result.feedback = result.deep_original ? 0.0 : feedback_spin_box->value();
-    result.zoom = result.deep_original ? 1.0 : zoom_spin_box->value();
-    result.rotation = result.deep_original ? 0.0 : rotation_spin_box->value();
+    const bool disable_temporal = !clip_mode && result.deep_original;
+    result.feedback = disable_temporal ? 0.0 : feedback_spin_box->value();
+    result.zoom = disable_temporal ? 1.0 : zoom_spin_box->value();
+    result.rotation = disable_temporal ? 0.0 : rotation_spin_box->value();
     result.maximum_dimension = native_size_check_box->isChecked() ? 0 : maximum_dimension_spin_box->value();
     result.fp16 = fp16_check_box->isChecked();
     result.channel = channel_spin_box->value();
@@ -215,7 +230,7 @@ DeepDreamConfiguration DeepDreamSettingsDialog::configuration() const {
 
 void DeepDreamSettingsDialog::browse_model() {
     QSettings settings("LostSideDead", "acmx2");
-    QString directory = settings.value("deep_dream/last_model_directory").toString();
+    QString directory = clip_mode ? QString() : settings.value("deep_dream/last_model_directory").toString();
     if (directory.isEmpty()) {
         directory = QFileInfo(model_file_edit->text()).absolutePath();
     }
@@ -225,7 +240,8 @@ void DeepDreamSettingsDialog::browse_model() {
     }
     model_file_edit->setText(filename);
     refresh_model_metadata(true);
-    settings.setValue("deep_dream/last_model_directory", QFileInfo(filename).absolutePath());
+    if (!clip_mode)
+        settings.setValue("deep_dream/last_model_directory", QFileInfo(filename).absolutePath());
 }
 
 void DeepDreamSettingsDialog::refresh_model_metadata(bool report_error) {
@@ -310,9 +326,10 @@ void DeepDreamSettingsDialog::refresh_model_metadata(bool report_error) {
 }
 
 bool DeepDreamSettingsDialog::validate_settings() {
-    if (enable_check_box->isChecked()) {
+    const bool enabled = enable_check_box->isChecked();
+    if (enabled || (clip_mode && !model_file_edit->text().isEmpty())) {
         const QFileInfo model(model_file_edit->text().trimmed());
-        if (!model.isFile()) {
+        if (enabled && !model.isFile()) {
             QMessageBox::warning(this, "Deep Dream Model Required", "Select an existing TorchScript model file.");
             model_file_edit->setFocus();
             return false;
@@ -320,6 +337,7 @@ bool DeepDreamSettingsDialog::validate_settings() {
         static const QRegularExpression layer_pattern(QStringLiteral("^[A-Za-z0-9_.-]+$"));
         if (!layer_pattern.match(layer_combo_box->currentText().trimmed()).hasMatch()) {
             QMessageBox::warning(this, "Invalid Deep Dream Layer", "Enter a named layer such as relu4_2 or a numeric layer index.");
+            enable_check_box->setChecked(true);
             layer_combo_box->setFocus();
             return false;
         }
@@ -378,6 +396,8 @@ void DeepDreamSettingsDialog::randomize_settings() {
 }
 
 void DeepDreamSettingsDialog::apply_settings() {
+    if (clip_mode)
+        return;
     commit_editor_values();
     if (!validate_settings()) {
         return;
@@ -391,32 +411,56 @@ void DeepDreamSettingsDialog::accept_settings() {
     if (!validate_settings()) {
         return;
     }
-    save_ui_state();
-    emit settingsApplied();
+    if (!clip_mode) {
+        save_ui_state();
+        emit settingsApplied();
+    }
     accept();
 }
 
 void DeepDreamSettingsDialog::load_ui_state() {
     QSettings settings("LostSideDead", "acmx2");
-    enable_check_box->setChecked(settings.value("deep_dream/enabled", false).toBool());
-    model_file_edit->setText(settings.value("deep_dream/model_file", QString()).toString());
-    layer_combo_box->setCurrentText(settings.value("deep_dream/layer", "relu4_2").toString());
-    iterations_spin_box->setValue(settings.value("deep_dream/iterations", 1).toInt());
-    strength_spin_box->setValue(settings.value("deep_dream/strength", 0.05).toDouble());
-    feedback_spin_box->setValue(settings.value("deep_dream/feedback", 0.9).toDouble());
-    zoom_spin_box->setValue(settings.value("deep_dream/zoom", 1.01).toDouble());
-    rotation_spin_box->setValue(settings.value("deep_dream/rotation", 0.1).toDouble());
-    const int maximum_dimension = settings.value("deep_dream/maximum_dimension", 512).toInt();
+    DeepDreamConfiguration config;
+    config.enabled = settings.value("deep_dream/enabled", false).toBool();
+    config.model_file = settings.value("deep_dream/model_file", QString()).toString();
+    config.layer = settings.value("deep_dream/layer", "relu4_2").toString();
+    config.iterations = settings.value("deep_dream/iterations", 1).toInt();
+    config.strength = settings.value("deep_dream/strength", 0.05).toDouble();
+    config.feedback = settings.value("deep_dream/feedback", 0.9).toDouble();
+    config.zoom = settings.value("deep_dream/zoom", 1.01).toDouble();
+    config.rotation = settings.value("deep_dream/rotation", 0.1).toDouble();
+    config.maximum_dimension = settings.value("deep_dream/maximum_dimension", 512).toInt();
+    config.fp16 = settings.value("deep_dream/fp16", false).toBool();
+    config.channel = settings.value("deep_dream/channel", -1).toInt();
+    config.octaves = settings.value("deep_dream/octaves", 1).toInt();
+    config.octave_scale = settings.value("deep_dream/octave_scale", 1.4).toDouble();
+    config.jitter = settings.value("deep_dream/jitter", 0).toInt();
+    config.smoothing = settings.value("deep_dream/smoothing", 0).toInt();
+    config.gpu_filter_first = settings.value("deep_dream/gpu_filter_first", false).toBool();
+    config.deep_original = settings.value("deep_dream/deep_original", false).toBool();
+    load_configuration(config);
+}
+
+void DeepDreamSettingsDialog::load_configuration(const DeepDreamConfiguration &config) {
+    enable_check_box->setChecked(config.enabled);
+    model_file_edit->setText(config.model_file);
+    layer_combo_box->setCurrentText(config.layer);
+    iterations_spin_box->setValue(config.iterations);
+    strength_spin_box->setValue(config.strength);
+    feedback_spin_box->setValue(config.feedback);
+    zoom_spin_box->setValue(config.zoom);
+    rotation_spin_box->setValue(config.rotation);
+    const int maximum_dimension = config.maximum_dimension;
     native_size_check_box->setChecked(maximum_dimension == 0);
     maximum_dimension_spin_box->setValue(maximum_dimension == 0 ? 512 : maximum_dimension);
-    fp16_check_box->setChecked(settings.value("deep_dream/fp16", false).toBool());
-    channel_spin_box->setValue(settings.value("deep_dream/channel", -1).toInt());
-    octaves_spin_box->setValue(settings.value("deep_dream/octaves", 1).toInt());
-    octave_scale_spin_box->setValue(settings.value("deep_dream/octave_scale", 1.4).toDouble());
-    jitter_spin_box->setValue(settings.value("deep_dream/jitter", 0).toInt());
-    smoothing_spin_box->setValue(settings.value("deep_dream/smoothing", 0).toInt());
-    gpu_filter_first_check_box->setChecked(gpu_filter_available && settings.value("deep_dream/gpu_filter_first", false).toBool());
-    deep_original_check_box->setChecked(settings.value("deep_dream/deep_original", false).toBool());
+    fp16_check_box->setChecked(config.fp16);
+    channel_spin_box->setValue(config.channel);
+    octaves_spin_box->setValue(config.octaves);
+    octave_scale_spin_box->setValue(config.octave_scale);
+    jitter_spin_box->setValue(config.jitter);
+    smoothing_spin_box->setValue(config.smoothing);
+    gpu_filter_first_check_box->setChecked(gpu_filter_available && config.gpu_filter_first);
+    deep_original_check_box->setChecked(config.deep_original);
 }
 
 void DeepDreamSettingsDialog::save_ui_state() {

@@ -19,6 +19,36 @@ namespace acmxvk::timeline {
 
         QString file_path(const QDir &base, const QString &path) { return path.isEmpty() ? QString() : QDir::cleanPath(base.absoluteFilePath(path)); }
 
+        QJsonObject dream_json(const DeepDreamConfiguration &d, const QDir &base) {
+            return {{"enabled", d.enabled}, {"model", base.relativeFilePath(d.model_file)}, {"layer", d.layer}, {"iterations", d.iterations}, {"strength", d.strength},
+                    {"feedback", d.feedback}, {"zoom", d.zoom}, {"rotation", d.rotation}, {"maximum_dimension", d.maximum_dimension}, {"fp16", d.fp16},
+                    {"channel", d.channel}, {"octaves", d.octaves}, {"octave_scale", d.octave_scale}, {"jitter", d.jitter}, {"smoothing", d.smoothing},
+                    {"gpu_filter_first", d.gpu_filter_first}, {"independent", d.deep_original}};
+        }
+
+        bool read_dream(const QJsonObject &obj, const QDir &base, DeepDreamConfiguration &d) {
+            if (!obj["enabled"].isBool() || !obj["fp16"].isBool() || !obj["gpu_filter_first"].isBool() || !obj["independent"].isBool() || obj["model"].toString().trimmed().isEmpty())
+                return false;
+            d.enabled = obj["enabled"].toBool();
+            d.model_file = file_path(base, obj["model"].toString());
+            d.layer = obj["layer"].toString();
+            d.iterations = obj["iterations"].toInt(-1);
+            d.strength = obj["strength"].toDouble(-1);
+            d.feedback = obj["feedback"].toDouble(-1);
+            d.zoom = obj["zoom"].toDouble(-1);
+            d.rotation = obj["rotation"].toDouble(-6);
+            d.maximum_dimension = obj["maximum_dimension"].toInt(-1);
+            d.fp16 = obj["fp16"].toBool();
+            d.channel = obj["channel"].toInt(-2);
+            d.octaves = obj["octaves"].toInt(-1);
+            d.octave_scale = obj["octave_scale"].toDouble(-1);
+            d.jitter = obj["jitter"].toInt(-1);
+            d.smoothing = obj["smoothing"].toInt(-1);
+            d.gpu_filter_first = obj["gpu_filter_first"].toBool();
+            d.deep_original = obj["independent"].toBool();
+            return true;
+        }
+
         QString validate_effects(const Clip &clip) {
             const QStringList modes{"edge", "human", "background", "onnx"};
             if (!clip.dnn.isEmpty() && !modes.contains(clip.dnn))
@@ -26,6 +56,16 @@ namespace acmxvk::timeline {
             static const QRegularExpression filters(QStringLiteral("^[0-9]+(,[0-9]+)*$"));
             if (!clip.gpu.isEmpty() && !filters.match(clip.gpu).hasMatch())
                 return "GPU filters must be comma-separated indices.";
+            const auto &d = clip.dream;
+            static const QRegularExpression layer(QStringLiteral("^[A-Za-z0-9_.-]+$"));
+            if ((d.enabled && d.model_file.isEmpty()) || (!d.model_file.isEmpty() && !layer.match(d.layer).hasMatch()))
+                return "Choose a Deep Dream model and a named or numeric layer.";
+            if (d.iterations < 1 || d.iterations > 100 || !(d.strength >= 0.0001 && d.strength <= 10) || !(d.feedback >= 0 && d.feedback <= 0.99) || !(d.zoom >= 0.9 && d.zoom <= 1.1) || !(d.rotation >= -5 && d.rotation <= 5))
+                return "Invalid Deep Dream iterations, strength or temporal settings.";
+            if ((d.maximum_dimension != 0 && (d.maximum_dimension < 64 || d.maximum_dimension > 4096)) || d.channel < -1 || d.channel > 65535 || d.octaves < 1 || d.octaves > 8 || !(d.octave_scale >= 1.1 && d.octave_scale <= 3) || d.jitter < 0 || d.jitter > 64 || d.smoothing < 0 || d.smoothing > 16)
+                return "Invalid Deep Dream size, channel, octaves, jitter or smoothing.";
+            if (d.gpu_filter_first && (clip.gpu.isEmpty() || !clip.dnn.isEmpty()))
+                return "Running filters before Deep Dream requires a GPU filter chain and no DNN.";
             for (const auto &name : clip.shaders) {
                 if (!name.endsWith(".spv", Qt::CaseInsensitive) || !QDir::isRelativePath(name) || QDir::fromNativeSeparators(name).split('/').contains(".."))
                     return "Invalid shader name: " + name;
@@ -203,12 +243,19 @@ namespace acmxvk::timeline {
         QJsonArray files, edits;
         for (const Media &m : media)
             files.append(relative(m.path));
-        for (const Clip &c : clips)
-            edits.append(QJsonObject{{"source", c.source}, {"in", c.in}, {"out", c.out}, {"shaders", QJsonArray::fromStringList(c.shaders)}, {"dnn", c.dnn}, {"model", relative(c.model)}, {"gpu", c.gpu}, {"history", c.history}, {"mute", c.mute}});
+        bool has_dream = false;
+        for (const Clip &c : clips) {
+            QJsonObject edit{{"source", c.source}, {"in", c.in}, {"out", c.out}, {"shaders", QJsonArray::fromStringList(c.shaders)}, {"dnn", c.dnn}, {"model", relative(c.model)}, {"gpu", c.gpu}, {"history", c.history}, {"mute", c.mute}};
+            if (c.dream.enabled || !c.dream.model_file.isEmpty()) {
+                edit["dream"] = dream_json(c.dream, base);
+                has_dream = true;
+            }
+            edits.append(edit);
+        }
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", 2}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
-        if (has_mix() || r.lane() || !beat_markers.isEmpty()) {
+        if (has_mix() || r.lane() || !beat_markers.isEmpty() || has_dream) {
             QJsonArray tracks;
             for (const auto &c : audio_clips)
                 tracks.append(QJsonObject{{"file", relative(c.path)}, {"lane", c.lane}, {"start", c.start}, {"in", c.in}, {"out", c.out}, {"gain", c.gain}, {"fade_in", c.fade_in}, {"fade_out", c.fade_out}, {"mute", c.mute}});
@@ -216,11 +263,11 @@ namespace acmxvk::timeline {
             object["audio_clips"] = tracks;
             object["source_gain"] = source_gain;
         }
-        if (!beat_markers.isEmpty()) {
+        if (!beat_markers.isEmpty() || has_dream) {
             QJsonArray frames;
             for (int marker : beat_markers)
                 frames.append(marker);
-            object["version"] = 4;
+            object["version"] = has_dream ? 5 : 4;
             object["beat_markers"] = frames;
             object["peak_markers"] = peak_markers;
         }
@@ -233,8 +280,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 4 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 4).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 5 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 5).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -325,12 +372,14 @@ namespace acmxvk::timeline {
             c.gpu = edit["gpu"].toString();
             c.history = edit["history"].toBool();
             c.mute = edit["mute"].toBool();
+            if (version >= 5 && edit.contains("dream") && !read_dream(edit["dream"].toObject(), base, c.dream))
+                return QString("Clip %1: invalid Deep Dream settings.").arg(p.clips.size() + 1);
             const QString error = validate_effects(c);
             if (!error.isEmpty())
-                return error;
+                return QString("Clip %1: ").arg(p.clips.size() + 1) + error;
             p.clips.append(c);
         }
-        if (version == 4) {
+        if (version >= 4) {
             if (!obj["beat_markers"].isArray() || !obj["peak_markers"].isBool())
                 return "Invalid timeline marker data.";
             p.peak_markers = obj["peak_markers"].toBool();
@@ -359,6 +408,7 @@ namespace acmxvk::timeline {
             if (!passes.isEmpty())
                 args << "--shader-pass-files" << QString::fromUtf8(passes);
         }
+        args << clip.dream.arguments(true);
         if (clip.dnn == "background")
             args << "--human" << clip.model << "--background";
         else if (!clip.dnn.isEmpty())
@@ -429,6 +479,10 @@ namespace acmxvk::timeline {
                 return label + issue;
             if (!clip.dnn.isEmpty() && !QFileInfo(clip.model).isFile())
                 return label + "choose a DNN model or configuration file.";
+            if (clip.dream.enabled && !tools.dream_available)
+                return label + "use ACMXVK built with WITH_DEEP_DREAM=ON or disable Deep Dream.";
+            if (clip.dream.enabled && !QFileInfo(clip.dream.model_file).isFile())
+                return label + "Deep Dream model unavailable: " + clip.dream.model_file;
             if (!clip.shaders.isEmpty() && available.isEmpty()) {
                 QString error;
                 if (!acmx2::load_shader_manifest(project.library, available, error))
@@ -464,11 +518,18 @@ namespace acmxvk::timeline {
             if (!process.waitForStarted())
                 return label + " / " + program + ": " + process.errorString();
             QByteArray tail, pending;
+            const bool dreaming = program == tools.acmxvk && args.contains("--dream-model");
+            bool dream_failed = false;
             // Buffer partial lines across reads, including multibyte text. Both
             // FFmpeg and ACMXVK can use carriage returns for live progress.
             const auto drain = [&](bool finished) {
                 const auto bytes = process.readAll();
-                tail = (tail + bytes).right(16384);
+                tail += bytes;
+                // The live engine can continue without the effect after a frame error.
+                // Never publish such a render, even if the process exits successfully.
+                if (dreaming && tail.contains("acmxvk: Deep Dream frame failed:"))
+                    dream_failed = true;
+                tail = tail.right(16384);
                 if (!log)
                     return;
                 pending += bytes;
@@ -491,10 +552,17 @@ namespace acmxvk::timeline {
                     break;
                 }
                 drain(false);
+                if (dream_failed && process.state() != QProcess::NotRunning) {
+                    process.kill();
+                    process.waitForFinished();
+                    break;
+                }
             }
             drain(true);
             if (cancel)
                 return "Cancelled";
+            if (dream_failed)
+                return label + " / Deep Dream frame failed. Check the render log.";
             if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
                 return label + QString(" failed (exit %1)\n").arg(process.exitCode()) + QString::fromLocal8Bit(tail);
             return {};
