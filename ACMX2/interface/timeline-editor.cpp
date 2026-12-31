@@ -78,6 +78,17 @@ namespace acmxvk::timeline {
             }
             int frame(int x) const { return qBound(0, int(x / scale), std::max(0, project.frames() - 1)); }
 
+            int marker_at(const QPoint &point) const {
+                const auto &markers = project.beat_markers;
+                if (markers.isEmpty() || point.y() >= 31)
+                    return -1;
+                const double pos = point.x() / scale;
+                auto it = std::lower_bound(markers.cbegin(), markers.cend(), pos);
+                if (it != markers.cbegin() && (it == markers.cend() || pos - *(it - 1) < *it - pos))
+                    --it;
+                return std::abs(*it * scale - point.x()) <= 5 ? *it : -1;
+            }
+
             void mousePressEvent(QMouseEvent *event) override {
                 if (event->button() != Qt::LeftButton || project.clips.isEmpty())
                     return;
@@ -90,7 +101,8 @@ namespace acmxvk::timeline {
                     grab_offset = pos - drop_frame;
                 }
                 drag = y >= 31 && y < audio_top ? project.at(pos) : -1;
-                seek(pos);
+                const int marker = marker_at(event->pos());
+                seek(marker < 0 ? pos : marker);
             }
 
             void mouseDoubleClickEvent(QMouseEvent *event) override {
@@ -115,6 +127,11 @@ namespace acmxvk::timeline {
                         update();
                     }
                 } else {
+                    const int marker = marker_at(event->pos());
+                    if (marker >= 0) {
+                        setToolTip((project.peak_markers ? "Peak  " : "Beat  ") + timecode(marker, project.fps) + "\nClick to move the playhead here.");
+                        return;
+                    }
                     const int i = project.at(pos);
                     if (i >= 0) {
                         const auto &c = project.clips[i];
@@ -285,6 +302,25 @@ namespace acmxvk::timeline {
                     p.setPen(QPen(QColor("#ffd36b"), 2));
                     p.drawRect(qRound(drop_frame * scale), extra_top + (drop_lane - 2) * extra_height, qRound(project.audio_clips[audio_drag].frames() * scale), extra_height - 4);
                 }
+                const auto &markers = project.beat_markers;
+                if (!markers.isEmpty()) {
+                    const QColor color(project.peak_markers ? "#f39ade" : "#ffce64");
+                    QColor guide = color;
+                    guide.setAlpha(145);
+                    auto it = std::lower_bound(markers.cbegin(), markers.cend(), frame(event->rect().left() - 5));
+                    while (it != markers.cend() && *it * scale <= event->rect().right() + 5) {
+                        const int at = qRound(*it * scale);
+                        p.setPen(QPen(guide, 1, Qt::DashLine));
+                        p.drawLine(at, 31, at, height());
+                        p.setBrush(color);
+                        p.setPen(Qt::NoPen);
+                        p.drawPolygon(QPolygon() << QPoint(at - 4, 19) << QPoint(at + 4, 19) << QPoint(at, 26));
+                        // At fit zoom many events can occupy one column.
+                        ++it;
+                        if (it != markers.cend() && *it * scale < at + 5)
+                            it = std::lower_bound(it, markers.cend(), (at + 5) / scale);
+                    }
+                }
                 const int x = qRound(head * scale);
                 p.setPen(QPen(QColor("#ff635d"), 2));
                 p.drawLine(x, 1, x, height());
@@ -417,6 +453,9 @@ namespace acmxvk::timeline {
             QPushButton *undo = nullptr;
             QPushButton *redo = nullptr;
             QPushButton *paste_fx = nullptr;
+            QPushButton *beats = nullptr;
+            QPushButton *previous_marker = nullptr;
+            QPushButton *next_marker = nullptr;
             Clip copied;
             QTimer debounce;
             QProcess thumbnailer;
@@ -439,6 +478,7 @@ namespace acmxvk::timeline {
             void restore(QVector<State> &from, QVector<State> &to);
             void refresh();
             void select(int pos, bool decode = true);
+            void jump_marker(bool forward);
             void load_library();
             void filter_shaders();
             void inspect();
@@ -808,6 +848,23 @@ namespace acmxvk::timeline {
                 });
             });
             paste_fx->setEnabled(false);
+            beats = button(edit, "Beats...", [this] {
+                stop_monitor();
+                Project edited = project;
+                if (!edit_beats(this, edited, tools.ffmpeg, [this](const QString &text) { console->append(text); }))
+                    return;
+                if (edited.beat_markers == project.beat_markers && edited.peak_markers == project.peak_markers)
+                    return;
+                snapshot();
+                project = edited;
+                refresh();
+                status->setText(project.beat_markers.isEmpty() ? "Markers cleared." : "Click a marker or use Alt+Left / Alt+Right to navigate. Ctrl+K splits at the playhead.");
+            });
+            beats->setToolTip("Detect beats or audio peaks and manage timeline markers.");
+            previous_marker = button(edit, "<", [this] { jump_marker(false); }, QKeySequence("Alt+Left"));
+            next_marker = button(edit, ">", [this] { jump_marker(true); }, QKeySequence("Alt+Right"));
+            previous_marker->setToolTip("Previous marker (Alt+Left)");
+            next_marker->setToolTip("Next marker (Alt+Right)");
             edit->addStretch();
             edit->addWidget(new QLabel("Zoom"));
             zoom->setRange(100, 5000);
@@ -985,6 +1042,18 @@ namespace acmxvk::timeline {
 
         void Editor::refresh() {
             updating = true;
+            // Markers are timeline positions. Keep them when video clips are
+            // reordered, but drop positions beyond a shortened edit.
+            auto &markers = project.beat_markers;
+            const auto last = std::lower_bound(markers.cbegin(), markers.cend(), project.frames());
+            if (last != markers.cend())
+                markers.resize(int(last - markers.cbegin()));
+            if (markers.isEmpty())
+                project.peak_markers = false;
+            beats->setEnabled(!project.clips.isEmpty());
+            beats->setText(markers.isEmpty() ? "Beats..." : QString(project.peak_markers ? "Beats (%1 peaks)..." : "Beats (%1)...").arg(markers.size()));
+            previous_marker->setVisible(!markers.isEmpty());
+            next_marker->setVisible(!markers.isEmpty());
             setWindowTitle("ACMXVK Timeline  /  " + (filename.isEmpty() ? QString("Untitled") : basename(filename)) + (dirty ? " *" : ""));
             undo->setEnabled(!undo_stack.isEmpty());
             redo->setEnabled(!redo_stack.isEmpty());
@@ -1082,10 +1151,31 @@ namespace acmxvk::timeline {
             updating = false;
         }
 
+        void Editor::jump_marker(bool forward) {
+            const auto &markers = project.beat_markers;
+            if (markers.isEmpty())
+                return;
+            if (forward) {
+                const auto it = std::upper_bound(markers.cbegin(), markers.cend(), state.frame);
+                select(it == markers.cend() ? markers.first() : *it);
+            } else {
+                const auto it = std::lower_bound(markers.cbegin(), markers.cend(), state.frame);
+                select(it == markers.cbegin() ? markers.last() : *(it - 1));
+            }
+        }
+
         void Editor::select(int pos, bool decode) {
             if (decode)
                 stop_monitor();
             tracks->head = state.frame = qBound(0, pos, std::max(0, project.frames() - 1));
+            if (decode && !project.beat_markers.isEmpty()) {
+                const auto &markers = project.beat_markers;
+                const auto it = std::lower_bound(markers.cbegin(), markers.cend(), state.frame);
+                if (it != markers.cend() && *it == state.frame)
+                    status->setText(QString(project.peak_markers ? "Peak %1 of %2" : "Beat %1 of %2").arg(it - markers.cbegin() + 1).arg(markers.size()));
+                else if (status->text().startsWith("Beat ") || status->text().startsWith("Peak "))
+                    status->clear();
+            }
             const int current = project.at(state.frame);
             cached_play->setEnabled(previews.find(state.frame) != nullptr);
             if (decode && current >= 0 && auto_preview->isChecked())

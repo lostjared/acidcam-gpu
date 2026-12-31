@@ -119,6 +119,8 @@ namespace acmxvk::timeline {
         Processing processing;
         Reactivity reactivity;
         QVector<AudioClip> audio_clips;
+        QVector<int> beat_markers; // Sorted project frames, independent of cuts.
+        bool peak_markers = false;
         int source_gain = 100;
         bool has_mix() const { return !audio_clips.isEmpty() || source_gain != 100; }
         QString validate_audio() const;

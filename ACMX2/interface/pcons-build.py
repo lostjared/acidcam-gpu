@@ -133,6 +133,8 @@ app = project.QtProgram(
         "timeline.cpp",
         "timeline-audio.cpp",
         "timeline-audio-dialog.cpp",
+        "timeline-beats.cpp",
+        "timeline-beats-dialog.cpp",
         "timeline-output.cpp",
         "timeline-properties.cpp",
         "timeline-editor.cpp",

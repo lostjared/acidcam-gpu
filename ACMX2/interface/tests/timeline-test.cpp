@@ -1,3 +1,4 @@
+#include "timeline-beats.hpp"
 #include "timeline-preview.hpp"
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
@@ -11,6 +12,48 @@
 #include <iostream>
 
 using namespace acmxvk::timeline;
+
+static bool test_beats() {
+    BeatOptions options;
+    BeatDetector detector(options);
+    // Diagnostic impulses at 120 BPM in opposite-phase stereo. Feed partial
+    // samples, including a boundary in the middle of the first attack.
+    QByteArray pcm(48000 * 4 * 3, '\0');
+    const auto pulse = QByteArray::fromHex("ff7f0080");
+    for (int i = 0; i < 6; ++i)
+        pcm.replace((4800 + i * 24000) * 4, 4, pulse);
+    detector.append(pcm.left(19201));
+    detector.append(pcm.mid(19201));
+    const auto detected = detector.finish(30, 90);
+    if (detected.markers != QVector<int>{3, 18, 33, 48, 63, 78} || detected.bpm != 120)
+        return false;
+    BeatDetector silent(options);
+    silent.append(QByteArray(48000 * 4, '\0'));
+    if (!silent.finish(30, 30).markers.isEmpty())
+        return false;
+    options.peaks = true;
+    options.threshold_db = -6;
+    BeatDetector peaks(options);
+    pcm.fill('\0');
+    pcm.replace(0, 4, QByteArray::fromHex("00080000")); // below threshold
+    pcm.replace(48000 * 4, 4, QByteArray::fromHex("00600000"));
+    pcm.replace(52800 * 4, 4, pulse); // louder peak inside minimum spacing
+    pcm.replace(pcm.size() - 4, 4, pulse);
+    peaks.append(pcm);
+    if (peaks.finish(30, 90).markers != QVector<int>{33, 89})
+        return false;
+    Project edit;
+    edit.media.append(Media{"video.mkv", 3, false});
+    edit.clips.append(Clip{0, 0, 90});
+    const auto before = preview_job(edit, 0).json(".");
+    edit.beat_markers = detected.markers;
+    if (edit.json(".")["version"].toInt() != 4 || preview_job(edit, 0).json(".") != before || !edit.split(33))
+        return false;
+    if (!edit.change_fps(60) || edit.beat_markers != QVector<int>{6, 36, 66, 96, 126, 156})
+        return false;
+    edit.beat_markers = {1, 2, 3, 179};
+    return edit.change_fps(10) && edit.beat_markers == QVector<int>{0, 1, 29};
+}
 
 static bool test_audio_tracks() {
     QTemporaryDir temp;
@@ -181,6 +224,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_beats())
+        return 37;
     if (!test_audio_tracks())
         return 36;
     if (!test_preview_cache())
@@ -359,6 +404,7 @@ int main(int argc, char **argv) {
         edit.clips[1].shaders = QStringList{"audio_reactive.frag.spv"};
         edit.clips[2].shaders = QStringList{"audio_spectrum.frag.spv"};
         if (edit.output.container == "mkv") {
+            edit.beat_markers = {0, 15, 44};
             edit.reactivity.source = "file";
             edit.reactivity.file = edit.media[0].path;
             edit.reactivity.soundtrack = true;

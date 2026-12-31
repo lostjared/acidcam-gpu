@@ -207,13 +207,39 @@ FFmpeg builds waveforms in the background. Clips using the same file share
 the data in memory. Reopening the editor rebuilds the waveforms without
 writing extra files beside your media.
 
+### Beat detection
+
+Open **Beats** on the timeline toolbar. Choose the timeline mix, a single
+track or the external file configured for audio reactivity. The mix respects
+clip mutes. An isolated track includes muted clips, so you can use a guide
+track without hearing it in the export. Track volume and fades still apply.
+
+* **Beats** looks for sudden increases in bass and higher-frequency energy.
+  Raise sensitivity for softer attacks. An estimated BPM appears when
+  enough intervals agree. Markers follow the detected sounds, so a quiet
+  passage can leave a gap.
+* **Audio peaks** marks the loudest sample in each passage above the
+  threshold. Lower the threshold to include quieter passages.
+* **Minimum spacing** groups nearby events and keeps the stronger one.
+
+Click **Analyze audio** to review the count and first timecode. **Apply
+markers** replaces the previous set. **Clear markers** removes it. Both
+actions support undo. Cancel leaves the existing markers untouched.
+
+Gold triangles mark beats and pink triangles mark peaks. Click a triangle
+or press **Alt+Left** or **Alt+Right** to navigate. Use **Ctrl+K** to split
+the video at the playhead. The markers are editing guides and stay out of
+previews and exports. They keep their timeline positions when you move
+clips. Run detection again after changing the audio to realign them.
+
 ### Timeline Properties
 
 These settings belong to the timeline project. The live **Session** dialog
 and its saved preferences stay separate. **OK** applies changes as a single
-undoable edit. Projects with independent audio, a changed A1 volume or an
+undoable edit. Projects with beat or peak markers save as version 4.
+Without markers, projects with independent audio, a changed A1 volume or an
 A2/A3 reactivity source save as version 3. Other edits save as version 2.
-The editor opens both versions. Version 1 files open
+The editor opens all four versions. Version 1 files open
 with their original size, frame rate and per-clip history choices, using
 MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
 

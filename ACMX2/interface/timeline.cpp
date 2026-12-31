@@ -90,12 +90,22 @@ namespace acmxvk::timeline {
         }
         if (converted.frames() > 86400 * rate || !converted.validate_audio().isEmpty())
             return false;
+        converted.beat_markers.clear();
+        const int last = converted.frames() - 1;
+        for (int marker : beat_markers) {
+            const int pos = std::min(last, convert(marker));
+            if (pos >= 0 && (converted.beat_markers.isEmpty() || pos > converted.beat_markers.last()))
+                converted.beat_markers.append(pos);
+        }
         *this = converted;
         return true;
     }
 
     Project Project::range(int first, int count) const {
         Project part = *this;
+        // Ruler annotations must not change a preview's cache key.
+        part.beat_markers.clear();
+        part.peak_markers = false;
         part.timeline_offset += first;
         part.clips.clear();
         int offset = 0;
@@ -198,13 +208,21 @@ namespace acmxvk::timeline {
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", 2}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
-        if (has_mix() || r.lane()) {
+        if (has_mix() || r.lane() || !beat_markers.isEmpty()) {
             QJsonArray tracks;
             for (const auto &c : audio_clips)
                 tracks.append(QJsonObject{{"file", relative(c.path)}, {"lane", c.lane}, {"start", c.start}, {"in", c.in}, {"out", c.out}, {"gain", c.gain}, {"fade_in", c.fade_in}, {"fade_out", c.fade_out}, {"mute", c.mute}});
             object["version"] = 3;
             object["audio_clips"] = tracks;
             object["source_gain"] = source_gain;
+        }
+        if (!beat_markers.isEmpty()) {
+            QJsonArray frames;
+            for (int marker : beat_markers)
+                frames.append(marker);
+            object["version"] = 4;
+            object["beat_markers"] = frames;
+            object["peak_markers"] = peak_markers;
         }
         return object;
     }
@@ -215,8 +233,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 3 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (version 1, 2 or 3).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 4 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 4).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -244,7 +262,7 @@ namespace acmxvk::timeline {
         p.size = QSize(obj["width"].toInt(), obj["height"].toInt());
         if (p.fps < 1 || p.fps > 60 || 48000 % p.fps || p.size.width() < 16 || p.size.height() < 16 || p.size.width() > 8192 || p.size.height() > 8192 || p.size.width() % 2 || p.size.height() % 2)
             return "Invalid project resolution or frame rate.";
-        if (version == 3) {
+        if (version >= 3) {
             if (!obj["audio_clips"].isArray())
                 return "Expected an audio clip list.";
             p.source_gain = obj["source_gain"].toInt(-1);
@@ -311,6 +329,17 @@ namespace acmxvk::timeline {
             if (!error.isEmpty())
                 return error;
             p.clips.append(c);
+        }
+        if (version == 4) {
+            if (!obj["beat_markers"].isArray() || !obj["peak_markers"].isBool())
+                return "Invalid timeline marker data.";
+            p.peak_markers = obj["peak_markers"].toBool();
+            for (const auto &value : obj["beat_markers"].toArray()) {
+                const int frame = value.toInt(-1);
+                if (frame < 0 || frame >= total || (!p.beat_markers.isEmpty() && frame <= p.beat_markers.last()))
+                    return "Timeline markers must be unique, ordered and inside the edit.";
+                p.beat_markers.append(frame);
+            }
         }
         result = p;
         return {};

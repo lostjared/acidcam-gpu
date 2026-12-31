@@ -70,12 +70,12 @@ namespace acmxvk::timeline {
             filters << chain + label;
             streams += label;
         };
-        if (!analysis_lane) {
+        if (!analysis_lane || analysis_lane == 1) {
             const int i = project.at(first);
             const auto &clip = project.clips[i];
             const auto &media = project.media[clip.source];
             const auto &r = project.reactivity;
-            if (!clip.mute && project.source_gain) {
+            if ((!clip.mute || analysis_lane == 1) && project.source_gain) {
                 if (r.replace_audio())
                     add(r.file, begin, count, 0, project.source_gain, r.loop, nullptr);
                 else if (media.audio)
