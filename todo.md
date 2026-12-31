@@ -19,12 +19,12 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Transitions** — Add crossfades, wipes, dissolves and GPU shader transitions between clips.
 - [x] **Shader morphing** — Blend gradually between two shader chains.
 - [x] **Random effect generator** — Generate shader chains for selected timeline regions.
-- [ ] **Shader thumbnail browser** — Preview shaders on the current video frame.
+- [x] **Shader thumbnail browser** — Preview shaders on the current video frame.
 
 ## Version 5 — Multitrack editing
 
-- [ ] **Multiple video tracks** — Stack and arrange video clips on separate tracks.
-- [ ] **Compositing and blending** — Control track opacity and blend modes.
+- [x] **Multiple video tracks** — Stack and arrange video clips on separate tracks.
+- [x] **Compositing and blending** — Control track opacity and blend modes.
 - [ ] **Effect adjustment layers** — Apply effects to multiple clips on underlying tracks.
 - [ ] **Masks and transparency** — Limit effects and compositing to selected regions.
 - [ ] **Live performance recording** — Capture shader changes, MIDI movements and uniform adjustments as editable timeline events.

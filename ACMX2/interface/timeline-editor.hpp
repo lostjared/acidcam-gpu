@@ -8,6 +8,8 @@ class QListView;
 
 namespace acmxvk::timeline {
     QLineEdit *shader_search_box(QListView *results);
+    bool browse_shaders(QWidget *parent, const Project &project, int frame, const Tools &tools, const QStringList &shaders,
+                        const ToolLog &log, QStringList &chain);
     bool edit_random_effects(QWidget *parent, Project &project, int index, const QStringList &shaders, int &first, int end, bool &preview);
     bool edit_shader_morph(QWidget *parent, Clip &clip, int index, const QStringList &shaders, bool &preview);
     bool edit_transition(QWidget *parent, const Project &project, int &index, Transition &result, bool &preview);
@@ -15,6 +17,7 @@ namespace acmxvk::timeline {
     bool edit_keyframes(QWidget *parent, const Project &project, int index, int frame, Keyframes &result);
     bool edit_beats(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log);
     bool edit_audio_tracks(QWidget *parent, Project &project, int frame, int selected);
+    bool edit_video_tracks(QWidget *parent, Project &project, int frame, int selected, int source, bool &preview);
     bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log = {});
     void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain);
 } // namespace acmxvk::timeline

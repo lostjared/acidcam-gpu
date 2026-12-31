@@ -198,6 +198,65 @@ static bool write_video(const QString &path) {
     return true;
 }
 
+static bool test_video_tracks() {
+    QTemporaryDir temp;
+    Project p;
+    for (const auto &name : {"base.y4m", "unused.y4m", "layer.y4m"}) {
+        const auto path = temp.filePath(name);
+        if (!write_video(path))
+            return false;
+        p.media.append(Media{path, 0.2, false, QSize(16, 16)});
+    }
+    p.clips = {Clip{0, 0, 6}, Clip{0, 0, 6}};
+    const auto original = p.json(temp.path());
+    if (original["version"].toInt() != 2 || original.contains("video_clips") || original.contains("video_tracks"))
+        return false;
+    // Enter V3 first. Rendering still needs to composite V2 underneath it.
+    p.video_clips = {{2, 3, 4, 1, 6}, {0, 2, 2, 0, 4}, {2, 2, 6, 0, 3}};
+    p.video_tracks[1] = {52, "screen", true};
+    const auto saved = p.json(temp.path());
+    QFile file(temp.filePath("layers.acmxtimeline"));
+    if (saved["version"].toInt() != 9 || !file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(saved).toJson());
+    file.close();
+    Project loaded;
+    if (!load(file.fileName(), loaded).isEmpty() || loaded.json(temp.path()) != saved || loaded.frames() != 12)
+        return false;
+    const auto visible = loaded.visible_video();
+    if (visible.size() != 3 || visible.first().lane != 2 || visible.last().lane != 3)
+        return false;
+    loaded.video_tracks[0].visible = false;
+    if (loaded.visible_video().size() != 1)
+        return false;
+    loaded.video_tracks[1].opacity = 0;
+    if (!loaded.visible_video().isEmpty())
+        return false;
+    const auto job = preview_job(p, 6);
+    if (job.video_clips.size() != 2 || job.media.size() != 2 || job.media[1].path != p.media[2].path ||
+        job.video_clips.first().source != 1 || job.timeline_offset != 6 || job.video_clips.first().start != 4)
+        return false;
+    const auto args = job.composite_arguments(job.visible_video(), 0).join(" ");
+    if (!args.contains("trim=start_frame=3:end_frame=6") || !args.contains("blend=all_mode=screen:all_opacity=0.52"))
+        return false;
+    PreviewCache cache;
+    cache.begin(job, {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    p.video_tracks[1].opacity = 53;
+    if (cache.active.matches(p, {}) || !p.change_fps(60) || p.video_clips.first().start != 8 ||
+        p.video_clips.first().in != 2 || p.video_clips.first().out != 12)
+        return false;
+    for (const VideoClip &invalid : {VideoClip{0, 2, 5, 0, 2}, VideoClip{4, 3, 0, 0, 2}, VideoClip{0, 4, 0, 0, 2}, VideoClip{0, 2, 0, 0, 13}}) {
+        auto copy = p;
+        copy.video_clips.append(invalid);
+        if (copy.validate_video().isEmpty())
+            return false;
+    }
+    p.video_tracks[1].blend = "invalid";
+    return !p.validate_video().isEmpty();
+}
+
 static bool test_random_effects() {
     QTemporaryDir dir;
     const QStringList pool{"one.frag.spv", "two.comp.spv", "three.frag.spv"};
@@ -752,6 +811,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_video_tracks())
+        return 47;
     if (!test_random_effects())
         return 46;
     if (!test_shader_morph())

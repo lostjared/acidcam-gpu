@@ -130,6 +130,14 @@ namespace acmxvk::timeline {
                 c.transition.frames = std::max(2, qRound(double(c.transition.frames) * rate / fps));
         }
         const auto convert = [&](int value) { return qRound(double(value) * rate / fps); };
+        for (auto &clip : converted.video_clips) {
+            clip.start = convert(clip.start);
+            clip.in = convert(clip.in);
+            const int end = converted.source_frames(clip.source);
+            clip.out = clip.out == source_frames(clip.source) ? end : std::min(end, convert(clip.out));
+        }
+        if (!converted.validate_video().isEmpty())
+            return false;
         for (auto &clip : converted.audio_clips) {
             clip.start = convert(clip.start);
             clip.in = convert(clip.in);
@@ -185,6 +193,10 @@ namespace acmxvk::timeline {
         }
         part.audio_clips.clear();
         const int end = part.timeline_offset + part.frames();
+        part.video_clips.clear();
+        for (const auto &c : video_clips)
+            if (c.overlaps(part.timeline_offset, end))
+                part.video_clips.append(c);
         for (const auto &c : audio_clips)
             if (c.overlaps(part.timeline_offset, end))
                 part.audio_clips.append(c);
@@ -417,6 +429,8 @@ namespace acmxvk::timeline {
                 version = 8;
             edits.append(edit);
         }
+        if (has_video_tracks())
+            version = 9;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -434,6 +448,8 @@ namespace acmxvk::timeline {
             object["beat_markers"] = frames;
             object["peak_markers"] = peak_markers;
         }
+        if (version >= 9)
+            write_video(object);
         return object;
     }
 
@@ -443,8 +459,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 8 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 8).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 9 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 9).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -513,6 +529,11 @@ namespace acmxvk::timeline {
             if (!error.isEmpty())
                 return error;
             p.media.append(m);
+        }
+        if (version >= 9) {
+            const auto error = p.read_video(obj);
+            if (!error.isEmpty())
+                return error;
         }
         qint64 total = 0;
         for (const auto &entry : obj["clips"].toArray()) {
@@ -661,9 +682,13 @@ namespace acmxvk::timeline {
         const Output &settings = project.output;
         const Processing &fx = project.processing;
         const Reactivity &reaction = project.reactivity;
-        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_transitions(true)})
+        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_video(), project.validate_transitions(true)})
             if (!issue.isEmpty())
                 return issue;
+        const auto overlays = project.visible_video();
+        for (const auto &c : overlays)
+            if (!QFileInfo(project.media[c.source].path).isFile())
+                return "Video overlay unavailable: " + project.media[c.source].path;
         if (reaction.external()) {
             const auto issue = check_audio_file(reaction.file);
             if (!issue.isEmpty())
@@ -709,7 +734,10 @@ namespace acmxvk::timeline {
             return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
         };
         const bool need_track = (reaction.external() && (any_shaders || (reaction.soundtrack && any_audio && !mix))) || (reaction.lane() && any_shaders);
-        int step = 0, total = project.clips.size() + 2 + int(need_track);
+        // Limit the number of simultaneous decoders and the FFmpeg command length.
+        constexpr int batch_size = 8;
+        const int batches = (overlays.size() + batch_size - 1) / batch_size;
+        int step = 0, total = project.clips.size() + 2 + int(need_track) + batches;
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &c = project.clips[i];
             total += int(needs_engine(i)) + int(blend(i)) + int(mix && any_audio && c.span());
@@ -1002,9 +1030,22 @@ namespace acmxvk::timeline {
         }
         if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)))
             return "Could not write the temporary edit lists. Check available disk space.";
+        QStringList video_input{"-f", "concat", "-i", "video.txt"};
+        QString composite;
+        for (int k = 0; k < overlays.size(); k += batch_size) {
+            const auto path = QString("layers%1.mkv").arg(k);
+            const auto args = ffmpeg_options + video_input + project.composite_arguments(overlays.mid(k, batch_size), warning_frames) + QStringList{path};
+            const auto issue = run(tools.ffmpeg, args, QString("Compositing video tracks %1 / %2").arg(k / batch_size + 1).arg(batches));
+            if (!issue.isEmpty())
+                return issue;
+            if (!composite.isEmpty())
+                QFile::remove(work.filePath(composite));
+            composite = path;
+            video_input = QStringList{"-i", path};
+        }
         QStringList encode = ffmpeg_options;
         const QString result = "result." + settings.container;
-        encode << "-progress" << "frames.txt" << "-f" << "concat" << "-i" << "video.txt";
+        encode << "-progress" << "frames.txt" << video_input;
         if (any_audio)
             encode << "-f" << "concat" << "-i" << "audio.txt";
         encode << "-map" << "0:v";

@@ -20,13 +20,17 @@ namespace acmxvk::timeline {
         // Appending unrelated media must not invalidate a finished section.
         job.media.clear();
         QHash<int, int> sources;
-        for (auto &clip : job.clips) {
+        const auto remap = [&](auto &clip) {
             if (!sources.contains(clip.source)) {
                 sources.insert(clip.source, int(job.media.size()));
                 job.media.append(project.media[clip.source]);
             }
             clip.source = sources.value(clip.source);
-        }
+        };
+        for (auto &clip : job.clips)
+            remap(clip);
+        for (auto &clip : job.video_clips)
+            remap(clip);
         return job;
     }
 

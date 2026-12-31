@@ -6,6 +6,7 @@
 #include <QSize>
 #include <QStringList>
 #include <QVector>
+#include <array>
 #include <atomic>
 #include <functional>
 
@@ -120,6 +121,25 @@ namespace acmxvk::timeline {
     QStringList pixel_formats(const QString &encoder);
     QStringList encoder_parameters();
 
+    struct VideoClip {
+        int source = 0;
+        int lane = 2;
+        int start = 0;
+        int in = 0;
+        int out = 0;
+        int frames() const { return out - in; }
+        int end() const { return start + frames(); }
+        bool overlaps(int first, int last) const { return start < last && end() > first; }
+    };
+
+    struct VideoTrack {
+        int opacity = 100;
+        QString blend = "normal";
+        bool visible = true;
+        bool active() const { return visible && opacity > 0; }
+    };
+    const QStringList &blend_modes();
+
     struct AudioClip {
         QString path;
         int lane = 2;
@@ -162,6 +182,15 @@ namespace acmxvk::timeline {
         Output output;
         Processing processing;
         Reactivity reactivity;
+        // V2 and V3 stay anchored to project time, like A2 and A3.
+        QVector<VideoClip> video_clips;
+        std::array<VideoTrack, 2> video_tracks;
+        bool has_video_tracks() const;
+        QString validate_video() const;
+        QString read_video(const QJsonObject &object);
+        void write_video(QJsonObject &object) const;
+        QVector<VideoClip> visible_video() const;
+        QStringList composite_arguments(const QVector<VideoClip> &batch, int intro) const;
         QVector<AudioClip> audio_clips;
         QVector<int> beat_markers; // Sorted project frames, independent of cuts.
         bool peak_markers = false;
