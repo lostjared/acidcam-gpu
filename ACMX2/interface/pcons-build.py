@@ -140,6 +140,7 @@ app = project.QtProgram(
         "timeline-thumbnails.cpp",
         "timeline-video.cpp",
         "timeline-mask.cpp",
+        "timeline-trim.cpp",
         "timeline-mask-dialog.cpp",
         "timeline-video-dialog.cpp",
         "timeline-adjustments-dialog.cpp",

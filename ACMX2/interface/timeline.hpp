@@ -82,6 +82,7 @@ namespace acmxvk::timeline {
         RegionMask mask;
         int frames() const { return out - in; }
         int span() const { return frames() - transition.frames; } // Until the next clip starts.
+        void trim(int first, int end);
         bool morphing() const { return !morph_shaders.isEmpty() && animation.curves.contains("morph"); }
         bool has_shaders() const { return !shaders.isEmpty() || morphing(); }
         bool primary_processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
@@ -241,6 +242,27 @@ namespace acmxvk::timeline {
         bool change_fps(int rate);
         Project range(int first, int count) const;
         QJsonObject json(const QString &directory) const;
+    };
+
+    enum class TrimTrack { Sequence, Video, Audio, Adjustment };
+
+    // The drag is provisional until release. Positions are frame boundaries,
+    // so dragging an out point to frame N keeps frame N-1.
+    struct Trim {
+        Trim(const Project &project, TrimTrack track, int index, bool left);
+        void move(const Project &project, double frame, double tolerance);
+        int apply(Project &project) const;
+        int duration() const { return length + (left ? origin - position : position - origin); }
+
+        TrimTrack track;
+        int index;
+        bool left;
+        int origin = 0, position = 0;
+        bool snapped = false;
+
+      private:
+        int length = 0, low = 0, high = 0;
+        QVector<int> boundaries;
     };
 
     struct KeyframeParameter {

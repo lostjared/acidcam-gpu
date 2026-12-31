@@ -167,6 +167,25 @@ Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
 
+### Trimming and snapping
+
+Hover just inside the left or right edge of a clip until the horizontal
+resize cursor appears. Drag to change **In** or **Out**. The ruler shows
+the proposed edge time and duration in frames. Release to commit, press
+**Esc** to cancel, or use **Undo** to reverse the entire drag.
+
+- On **V1**, trimming the start removes or restores source frames and
+  closes the gap. Later clips and linked **A1** audio shift with the edit.
+  Transitions retain their duration. Drag in the middle to reorder clips.
+- On **V2**, **V3**, **A2**, **A3** and adjustment layers, the opposite
+  edge stays in place. Trims respect neighboring clips on the same track,
+  source duration and audio fades. Trimming through an animation preserves
+  the value at the new edge.
+- **Snap** beside Zoom is on by default. A green guide appears when a
+  trimmed edge snaps to a clip boundary or beat or peak marker within
+  eight pixels. Hold **Alt** to bypass snapping for a drag. Zoom in for
+  finer control or to reach the edges of short clips.
+
 ### Recording a live performance
 
 1. Select **Backend > ACMXVK**, choose a video in **Session > Session

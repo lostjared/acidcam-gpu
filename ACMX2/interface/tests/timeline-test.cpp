@@ -198,6 +198,79 @@ static bool write_video(const QString &path) {
     return true;
 }
 
+static bool test_trim() {
+    Project p;
+    p.media = {{"video", 5, true, {320, 180}}};
+    p.clips = {{0, 0, 30}, {0, 10, 50}, {0, 0, 60}};
+    p.clips[0].transition = {"fade", 4};
+    p.clips[1].transition = {"fade", 6};
+    p.clips[1].animation.curves["strength"] = {{0, 0}, {20, 1}};
+    p.beat_markers = {36, 54};
+    p.video_clips = {{0, 2, 12, 0, 10}, {0, 2, 30, 12, 32}, {0, 2, 58, 0, 8}, {0, 3, 45, 0, 30}};
+    p.audio_clips = {{"audio", 3, 10, 5, 45, 100, 5, 10, false, 2}};
+    Adjustment layer;
+    layer.effects = {0, 20, 70, {"a.frag.spv"}};
+    layer.effects.animation.curves["strength"] = {{0, 0}, {32, 1}};
+    p.adjustments = {layer};
+
+    auto edit = p;
+    Trim in(p, TrimTrack::Sequence, 1, true);
+    in.move(p, 34.75, 2);
+    if (!in.snapped || in.position != 36 || in.duration() != 30 || in.apply(edit) != 26 ||
+        edit.frames() != 110 || edit.clips[1].in != 20 || edit.clips[1].animation.curves.value("strength") != Curve{{0, 0.5}, {10, 1}} ||
+        !edit.validate_transitions().isEmpty() || edit.video_clips[1].start != 30 || edit.audio_clips[0].start != 10)
+        return false;
+    in.move(p, 34.75, 0); // Alt bypass
+    if (in.snapped || in.position != 35)
+        return false;
+    in.move(p, -500, 0);
+    if (in.position != 16)
+        return false;
+    Trim out(p, TrimTrack::Sequence, 1, false);
+    out.move(p, 0, 0);
+    edit = p;
+    if (out.duration() != 11 || out.apply(edit) != 30 || !edit.validate_transitions().isEmpty() || edit.clips[1].out != 21)
+        return false;
+    out.move(p, 1000, 0);
+    if (out.duration() != 140)
+        return false;
+
+    Trim video(p, TrimTrack::Video, 1, true);
+    video.move(p, 25.2, 1);
+    edit = p;
+    if (!video.snapped || video.apply(edit) != 26 || edit.video_clips[1].in != 8 || edit.video_clips[1].end() != 50)
+        return false;
+    video.move(p, 0, 0);
+    if (video.position != 22)
+        return false;
+    Trim tail(p, TrimTrack::Video, 1, false);
+    tail.move(p, 1000, 0);
+    tail.apply(edit);
+    if (edit.video_clips[1].end() != 58 || !edit.validate_video().isEmpty())
+        return false;
+
+    Trim audio(p, TrimTrack::Audio, 0, true);
+    audio.move(p, 49, 0);
+    edit = p;
+    if (audio.apply(edit) != 35 || edit.audio_clips[0].frames() != 15 || edit.audio_clips[0].end() != 50 || !edit.validate_audio().isEmpty())
+        return false;
+    Trim audio_end(p, TrimTrack::Audio, 0, false);
+    audio_end.move(p, 85, 0);
+    if (audio_end.position != 65)
+        return false;
+    Trim fx(p, TrimTrack::Adjustment, 0, true);
+    fx.move(p, 36.1, 0.5);
+    if (fx.apply(edit) != 36 || edit.adjustments[0].effects.out != 70 ||
+        edit.adjustments[0].effects.animation.curves.value("strength") != Curve{{0, 0.5}, {16, 1}})
+        return false;
+    Trim end(p, TrimTrack::Adjustment, 0, false);
+    end.move(p, 57.75, 1);
+    if (!end.snapped || end.position != 58)
+        return false;
+    end.move(p, 57.75, 0.1);
+    return !end.snapped && p.frames() == 120 && p.clips[1].in == 10;
+}
+
 static bool test_performance() {
     QTemporaryDir temp;
     if (!write_video(temp.filePath("source.y4m")))
@@ -1006,6 +1079,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_trim())
+        return 51;
     if (!test_performance())
         return 50;
     if (!test_masks())

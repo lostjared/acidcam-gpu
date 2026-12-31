@@ -9,6 +9,7 @@
 #include <QtWidgets>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace acmxvk::timeline {
     QLineEdit *shader_search_box(QListView *results) {
@@ -114,6 +115,9 @@ namespace acmxvk::timeline {
             int range_end = 0;
             double scale = 1;
             std::function<void(int)> seek;
+            std::function<void()> begin_trim;
+            std::function<void(const Trim &)> commit_trim;
+            bool snapping = true;
             std::function<void(int, int)> move_clip;
             std::function<void(int, int, int)> move_video;
             std::function<void(int)> edit_video;
@@ -127,7 +131,7 @@ namespace acmxvk::timeline {
                 setFixedHeight(audio_top + audio_height);
                 connect(&waveforms, &WaveformCache::changed, this, [this] { update(0, audio_top + video_height(), width(), height() - audio_top - video_height()); });
                 setMouseTracking(true);
-                setToolTip("Drag the ruler or audio waveform to scrub. Drag a video clip onto another clip to move it.");
+                setToolTip("Drag the ruler or A1 to scrub. Drag a clip edge to trim or its center to move.");
             }
 
             int adjustment_height() const { return int(project.adjustments.size()) * adjustment_row; }
@@ -142,7 +146,27 @@ namespace acmxvk::timeline {
                 update();
             }
 
+            bool cancel_trim() {
+                const bool active = trim.has_value();
+                trim.reset();
+                hover = {};
+                unsetCursor();
+                ruler->update();
+                update();
+                return active;
+            }
+
           private:
+            struct Handle {
+                TrimTrack track = TrimTrack::Sequence;
+                int index = -1;
+                bool left = false;
+                int x = 0, top = 0, height = 0;
+            };
+            Handle hover;
+            std::optional<Trim> trim;
+            int press_x = 0;
+            bool trimming = false;
             int drag = -1;
             int range_anchor = -1;
             int target = -1;
@@ -185,6 +209,84 @@ namespace acmxvk::timeline {
             }
             int frame(int x) const { return qBound(0, int(x / scale), std::max(0, project.frames() - 1)); }
 
+            Handle edge_at(QPoint point) const {
+                const int x = point.x(), row = point.y();
+                if (row < 31 || project.clips.isEmpty())
+                    return {};
+                const int total = project.frames();
+                const int y = row - video_height();
+                Handle result;
+                int nearest = 5;
+                // Match the rounded pixel boundaries used for painting. Prefer
+                // the side under the pointer at shared cuts, but allow a few
+                // extra pixels in gaps. Keep a center for moving short clips.
+                const auto hit = [&](TrimTrack track, int index, int first, int end, int top, int height) {
+                    if (first >= total)
+                        return;
+                    const int a = qRound(first * scale);
+                    const int b = qRound(std::min(end, total) * scale);
+                    const int distance = std::max({0, a - x, x - b + 1});
+                    if (distance >= nearest || a >= b)
+                        return;
+                    nearest = distance;
+                    const int grip = qBound(1, (b - a) / 3, 7);
+                    const bool left = x < a + grip;
+                    if (left || x >= b - grip)
+                        result = {track, index, left, left ? a : b, top, height};
+                    else
+                        result = {};
+                };
+                if (const int i = adjustment_at(row); i >= 0) {
+                    const auto &c = project.adjustments[i].effects;
+                    hit(TrimTrack::Adjustment, i, c.in, c.out, 31 + adjustment_height() - (i + 1) * adjustment_row, adjustment_row - 4);
+                } else if (const int lane = video_lane(row); lane >= 2) {
+                    for (int i = 0; i < project.video_clips.size(); ++i) {
+                        const auto &c = project.video_clips[i];
+                        if (c.lane == lane)
+                            hit(TrimTrack::Video, i, c.start, c.end(), 31 + adjustment_height() + (3 - lane) * extra_height, extra_height - 4);
+                    }
+                } else if (y >= extra_top) {
+                    for (int i = 0; i < project.audio_clips.size(); ++i) {
+                        const auto &c = project.audio_clips[i];
+                        if (c.lane == lane_at(y))
+                            hit(TrimTrack::Audio, i, c.start, c.end(), video_height() + extra_top + (c.lane - 2) * extra_height, extra_height - 4);
+                    }
+                } else if (y >= 31 && y < audio_top) {
+                    int first = 0;
+                    for (int i = 0; i < project.clips.size() && nearest > 0; ++i) {
+                        const int end = first + project.clips[i].span();
+                        hit(TrimTrack::Sequence, i, first, end, video_height() + 31, extra_top - 35);
+                        first = end;
+                    }
+                }
+                return result;
+            }
+            void update_trim(QMouseEvent *event) {
+                const int dx = event->pos().x() - press_x;
+                if (!trimming && std::abs(dx) < 2)
+                    return;
+                trimming = true;
+                const bool snap = snapping && !(event->modifiers() & Qt::AltModifier);
+                const int base = std::min(project.frames(), trim->origin);
+                // An independent track can extend past the visible sequence.
+                // A drag back into view trims off its hidden tail too.
+                if (dx == 0 || (base < trim->origin && dx > 0))
+                    trim->move(project, trim->origin, 0);
+                else
+                    trim->move(project, base + dx / scale, snap ? 8.0 / scale : 0);
+                ruler->update();
+                update();
+            }
+
+            void leaveEvent(QEvent *event) override {
+                if (!trim) {
+                    hover = {};
+                    unsetCursor();
+                    update();
+                }
+                QWidget::leaveEvent(event);
+            }
+
             int marker_at(const QPoint &point) const {
                 const auto &markers = project.beat_markers;
                 if (markers.isEmpty() || point.y() >= 31)
@@ -209,6 +311,16 @@ namespace acmxvk::timeline {
                 }
                 range_first = range_end = 0;
                 ruler->update();
+                hover = edge_at(event->pos());
+                if (hover.index >= 0) {
+                    begin_trim();
+                    trim.emplace(project, hover.track, hover.index, hover.left);
+                    press_x = event->pos().x();
+                    trimming = false;
+                    setCursor(Qt::SizeHorCursor);
+                    update();
+                    return;
+                }
                 const int layer = adjustment_at(event->pos().y());
                 if (layer >= 0 && project.adjustments[layer].overlaps(pos, pos + 1)) {
                     adjustment_drag = layer;
@@ -262,6 +374,11 @@ namespace acmxvk::timeline {
             }
 
             void mouseMoveEvent(QMouseEvent *event) override {
+                if (trim) {
+                    if (event->buttons() & Qt::LeftButton)
+                        update_trim(event);
+                    return;
+                }
                 const int pos = frame(event->pos().x());
                 const int y = event->pos().y() - video_height();
                 const int video = video_lane(event->pos().y());
@@ -287,6 +404,18 @@ namespace acmxvk::timeline {
                         update();
                     }
                 } else {
+                    const bool had_handle = hover.index >= 0;
+                    hover = edge_at(event->pos());
+                    if (had_handle || hover.index >= 0)
+                        update();
+                    if (hover.index >= 0) {
+                        setCursor(Qt::SizeHorCursor);
+                        setToolTip(hover.track == TrimTrack::Sequence
+                            ? "Drag to trim V1 and linked A1. Later clips shift. Hold Alt to ignore snapping."
+                            : "Drag to trim. The opposite edge stays fixed. Hold Alt to ignore snapping.");
+                        return;
+                    }
+                    unsetCursor();
                     const int marker = marker_at(event->pos());
                     if (marker >= 0) {
                         setToolTip((project.peak_markers ? "Peak  " : "Beat  ") + timecode(marker, project.fps) + "\nClick to move the playhead here.");
@@ -319,6 +448,18 @@ namespace acmxvk::timeline {
             }
 
             void mouseReleaseEvent(QMouseEvent *event) override {
+                if (event->button() != Qt::LeftButton)
+                    return;
+                if (trim) {
+                    update_trim(event);
+                    const auto edit = *trim;
+                    cancel_trim();
+                    if (edit.position != edit.origin)
+                        commit_trim(edit);
+                    else if (!trimming)
+                        seek(frame(press_x));
+                    return;
+                }
                 if (range_anchor >= 0) {
                     mark_range(frame(event->pos().x()));
                     range_anchor = -1;
@@ -625,6 +766,34 @@ namespace acmxvk::timeline {
                 p.drawLine(x, 1, x, height());
                 p.setBrush(QColor("#ff635d"));
                 p.drawPolygon(QPolygon() << QPoint(x - 6, 0) << QPoint(x + 6, 0) << QPoint(x, 8));
+                if (hover.index < 0)
+                    return;
+                const bool active = trim && trimming;
+                const bool snapped = active && trim->snapped;
+                const QColor color(snapped ? "#60f3ca" : "#ffda7e");
+                const int edge = active && trim->origin != trim->position ? qRound(trim->position * scale) : hover.x;
+                if (p.device() == this) {
+                    if (active) {
+                        const bool shorter = hover.left ? edge > hover.x : edge < hover.x;
+                        p.fillRect(std::min(edge, hover.x), hover.top, std::abs(edge - hover.x), hover.height,
+                                   shorter ? QColor(20, 14, 23, 172) : QColor(72, 213, 200, 80));
+                        p.setPen(QPen(color, 1, Qt::DashLine));
+                        p.drawLine(edge, 0, edge, height());
+                    }
+                    p.fillRect(edge - (hover.left ? 0 : 4), hover.top, 4, hover.height, color);
+                } else if (active) {
+                    const auto text = QString("%1%2  %3  /  %4 frames")
+                        .arg(snapped ? "Snap  " : "").arg(hover.left ? "In" : "Out")
+                        .arg((trim->position < 0 ? "-" : "") + timecode(std::abs(trim->position), project.fps)).arg(trim->duration());
+                    const int w = p.fontMetrics().horizontalAdvance(text) + 16;
+                    const auto view = ruler->visibleRegion().boundingRect();
+                    const int at = qBound(view.left(), edge + w + 8 <= view.right() ? edge + 6 : edge - w - 6, std::max(view.left(), view.right() - w));
+                    const QRect badge(at, 2, w, 26);
+                    p.fillRect(edge - 1, 0, 2, 31, color);
+                    p.fillRect(badge, color);
+                    p.setPen(QColor("#101a22"));
+                    p.drawText(badge, Qt::AlignCenter, text);
+                }
             }
         };
 
@@ -1366,6 +1535,12 @@ namespace acmxvk::timeline {
             edit->addWidget(toggle);
             connect(toggle, &QPushButton::toggled, automation, &AutomationLanes::set_expanded);
             edit->addStretch();
+            auto *snap = new QCheckBox("Snap");
+            snap->setChecked(tracks->snapping);
+            snap->setToolTip("Snap trimmed edges to clip boundaries and beat or peak markers. Hold Alt to bypass. Escape cancels a trim.");
+            edit->addWidget(snap);
+            edit->addSpacing(8);
+            connect(snap, &QCheckBox::toggled, this, [this](bool on) { tracks->snapping = on; });
             edit->addWidget(new QLabel("Zoom"));
             zoom->setRange(100, 5000);
             zoom->setMaximumWidth(160);
@@ -1457,6 +1632,14 @@ namespace acmxvk::timeline {
                 scroll->follow(qRound(state.frame * tracks->scale));
             });
             tracks->seek = [this](int frame) { select(frame); };
+            tracks->begin_trim = [this] { stop_monitor(); };
+            tracks->commit_trim = [this](const Trim &edit) {
+                snapshot();
+                state.frame = edit.apply(project);
+                refresh();
+                status->setText(QString("Trimmed to %1 frames.%2").arg(edit.duration())
+                    .arg(edit.track == TrimTrack::Sequence ? " V1 and linked A1 shifted together." : ""));
+            };
             connect(&tracks->waveforms, &WaveformCache::message, console, &Console::append);
             tracks->move_clip = [this](int src, int dst) { shift(src, dst); };
             connect(fps, &QComboBox::currentTextChanged, this, [this](const QString &value) {
@@ -1488,11 +1671,7 @@ namespace acmxvk::timeline {
                         return;
                     }
                     state.frame = project.start(i);
-                    alter([&](Clip &c) {
-                        c.animation = c.animation.slice(in->value() - c.in, out->value() - in->value());
-                        c.in = in->value();
-                        c.out = out->value();
-                    });
+                    alter([&](Clip &c) { c.trim(in->value(), out->value()); });
                 });
             connect(history, &QCheckBox::clicked, this, [this](bool value) { alter([&](Clip &c) { c.history = value; }); });
             connect(mute, &QCheckBox::clicked, this, [this](bool value) { alter([&](Clip &c) { c.mute = value; }); });
@@ -1608,6 +1787,7 @@ namespace acmxvk::timeline {
 
         void Editor::refresh() {
             updating = true;
+            tracks->cancel_trim();
             tracks->range_first = tracks->range_end = 0;
             // Markers are timeline positions. Keep them when video clips are
             // reordered, but drop positions beyond a shortened edit.
@@ -2235,6 +2415,8 @@ namespace acmxvk::timeline {
         }
 
         void Editor::reject() {
+            if (tracks->cancel_trim())
+                return;
             if (exporting) {
                 cancel->click();
                 return;
