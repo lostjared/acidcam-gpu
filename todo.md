@@ -38,6 +38,6 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Render selected region** — Export an in/out range without changing the project.
 - [x] **Playback speed and reverse video** — Retime clips and play them backwards.
 - [x] **Freeze frames and still images** — Hold a frame or insert an image for a chosen duration.
-- [ ] **Render queue** — Queue multiple jobs and report estimated completion times.
-- [ ] **Dockable panels** — Rearrange and save the workspace layout.
-- [ ] **Editing shortcuts** — Support familiar Kdenlive-style keyboard controls.
+- [x] **Render queue** — Queue multiple jobs and report estimated completion times.
+- [x] **Dockable panels** — Rearrange and save the workspace layout.
+- [x] **Editing shortcuts** — Support familiar Kdenlive-style keyboard controls.

@@ -141,8 +141,12 @@ set(LAUNCHER_GUI_HEADERS
     timeline-automation.hpp
     timeline-playback.hpp
     timeline-preview.hpp
+    timeline-queue.hpp
+    timeline-queue-dialog.hpp
     timeline-random.hpp
     timeline-waveform.hpp
+    timeline-workspace.hpp
+    timeline-shortcuts.hpp
     uniform-reference.hpp
     version_info.hpp
 )
@@ -208,8 +212,12 @@ set(LAUNCHER_GUI_SOURCES
     timeline-keyframes-dialog.cpp
     timeline-playback.cpp
     timeline-preview.cpp
+    timeline-queue.cpp
+    timeline-queue-dialog.cpp
     timeline-performance.cpp
     timeline-waveform.cpp
+    timeline-workspace.cpp
+    timeline-shortcuts.cpp
     uniform-reference.cpp
 )
 
@@ -300,10 +308,18 @@ if(BUILD_TESTING)
         target_link_libraries(effect_pack_project_test PRIVATE Qt5::Core)
     endif()
     add_test(NAME effect_pack_project COMMAND effect_pack_project_test)
-    add_executable(acmxvk_timeline_test tests/timeline-test.cpp timeline.cpp timeline-video.cpp timeline-mask.cpp timeline-trim.cpp timeline-timing.cpp timeline-recovery.cpp timeline-relink.cpp timeline-transitions.cpp timeline-random.cpp timeline-audio.cpp timeline-beats.cpp timeline-keyframes.cpp timeline-output.cpp timeline-preview.cpp timeline-performance.cpp timeline-waveform.cpp deep-dream-configuration.cpp media-probe.cpp shader-manifest.cpp)
+    add_executable(acmxvk_timeline_test tests/timeline-test.cpp timeline.cpp timeline-video.cpp timeline-mask.cpp timeline-trim.cpp timeline-timing.cpp timeline-recovery.cpp timeline-relink.cpp timeline-transitions.cpp timeline-random.cpp timeline-audio.cpp timeline-beats.cpp timeline-keyframes.cpp timeline-output.cpp timeline-preview.cpp timeline-queue.cpp timeline-performance.cpp timeline-waveform.cpp deep-dream-configuration.cpp media-probe.cpp shader-manifest.cpp)
     target_include_directories(acmxvk_timeline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(acmxvk_timeline_test PRIVATE Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui ${INTERFACE_FFMPEG_TARGET})
     add_test(NAME acmxvk_timeline COMMAND acmxvk_timeline_test)
+    add_executable(acmxvk_workspace_test tests/timeline-workspace-test.cpp timeline-workspace.cpp timeline-workspace.hpp)
+    target_include_directories(acmxvk_workspace_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(acmxvk_workspace_test PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+    add_test(NAME acmxvk_workspace COMMAND acmxvk_workspace_test)
+    add_executable(acmxvk_shortcuts_test tests/timeline-shortcuts-test.cpp timeline-shortcuts.cpp timeline-shortcuts.hpp)
+    target_include_directories(acmxvk_shortcuts_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(acmxvk_shortcuts_test PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+    add_test(NAME acmxvk_shortcuts COMMAND acmxvk_shortcuts_test)
 endif()
 
 target_include_directories(acmx2_interface

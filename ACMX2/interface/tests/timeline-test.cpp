@@ -1,5 +1,6 @@
 #include "timeline-beats.hpp"
 #include "timeline-preview.hpp"
+#include "timeline-queue.hpp"
 #include "timeline-random.hpp"
 #include "timeline-recovery.hpp"
 #include "timeline-relink.hpp"
@@ -899,6 +900,59 @@ static bool test_shader_morph() {
     return !c.morphing() && check_effect_assets(c, p.library, {}).isEmpty();
 }
 
+static bool test_render_queue() {
+    QTemporaryDir temp;
+    RenderQueue queue;
+    if (!temp.isValid() || queue.start() || queue.remove(-1))
+        return false;
+    Project p;
+    p.media = {{"one.mkv", 10, true, {320, 180}}};
+    p.clips = {{0, 0, 300}};
+    Tools tools{"engine", "assets", "ffmpeg"};
+    const auto full = temp.filePath("full.mp4");
+    const auto part = temp.filePath("part.mp4");
+    if (!queue.add({p, tools, full}).isEmpty() || queue.check_destination(full).isEmpty() ||
+        queue.add({p, tools, temp.filePath("./full.mp4")}).isEmpty())
+        return false;
+#ifdef Q_OS_WIN
+    if (queue.check_destination(temp.filePath("FULL.mp4")).isEmpty())
+        return false;
+#endif
+    p.output.warning = true;
+    const auto range = p.range(30, 30);
+    if (!queue.add({range, tools, part, "Intro"}).isEmpty())
+        return false;
+    p.clips.clear();
+    tools.ffmpeg = "different";
+    const auto &entries = queue.entries();
+    if (entries[0].request.job.frames() != 300 || entries[0].request.job.output.warning || entries[0].request.tools.ffmpeg != "ffmpeg" ||
+        entries[1].frames != 150 || entries[1].request.job.timeline_offset != 30 || entries[1].request.region != "Intro")
+        return false;
+    if (!queue.move(1, 0) || entries[0].request.destination != part || !queue.move(0, 1) ||
+        !queue.start() || queue.start() || queue.waiting() != 1 || queue.move(1, 0) || queue.remove(0))
+        return false;
+    if (queue.estimates(0, 0) != QVector<qint64>{-1, -1} || queue.estimates(0.5, 5000) != QVector<qint64>{5000, 10000})
+        return false;
+    queue.stop_after_current = true;
+    if (queue.estimates(0.5, 5000).last() != -1 || queue.finish({}, false, 10000) || queue.running() ||
+        queue.completed != 1 || queue.waiting() != 1 || !queue.start() || queue.stop_after_current)
+        return false;
+    queue.clear_finished();
+    if (queue.current() != 0 || entries.size() != 1 || queue.finish("Cancelled", true, 500) ||
+        entries[0].state != RenderState::Cancelled || queue.cancelled != 1)
+        return false;
+    if (!queue.retry(0).isEmpty() || !queue.add({range, tools, full}).isEmpty() || !queue.start() ||
+        !queue.finish("Missing media", false, 40) || queue.failed != 1 || queue.current() != 1 || entries[0].error != "Missing media")
+        return false;
+    if (queue.finish({}, false, 2000) || queue.completed != 1 || queue.waiting() || queue.running())
+        return false;
+    QFile existing(part);
+    if (!existing.open(QIODevice::WriteOnly) || queue.retry(0).isEmpty() || queue.check_destination(part).isEmpty())
+        return false;
+    queue.clear_finished();
+    return entries.size() == 1 && entries.first().state == RenderState::Failed && queue.remove(0) && entries.isEmpty();
+}
+
 static bool test_stills() {
     QTemporaryDir temp;
     const auto video = temp.filePath("source.y4m");
@@ -1501,6 +1555,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_render_queue())
+        return 58;
     if (!test_stills())
         return 57;
     if (!test_playback_speed())

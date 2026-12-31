@@ -3,6 +3,7 @@
 #include "media-probe.hpp"
 #include "shader-manifest.hpp"
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
@@ -943,25 +944,57 @@ namespace acmxvk::timeline {
         // Limit the number of simultaneous decoders and the FFmpeg command length.
         constexpr int batch_size = 8;
         const int batches = (overlays.size() + batch_size - 1) / batch_size;
-        int step = 0, total = project.clips.size() + 2 + int(need_track) + batches;
+        // Weight video passes by their frame counts. A short encoder test
+        // or audio setup step must not look like half a long render.
+        const int output_frames = project.frames() + warning_frames;
+        qint64 rendered = 0, total = qint64(output_frames) * (1 + batches);
+        const auto reverse_batch = [&](int source) {
+            const auto size = project.media.at(source).size;
+            const qint64 pixels = qint64(size.width()) * size.height();
+            return qBound(1, int((96 * 1024 * 1024) / std::max<qint64>(1, pixels)), 30 * project.fps);
+        };
+        // Include all chunked reverse passes before reporting any progress.
+        for (auto &clip : overlays) {
+            if (!clip.timing.reverse)
+                continue;
+            const int first = std::max(0, project.timeline_offset - clip.start);
+            const int end = std::min(clip.frames(), project.timeline_offset + project.frames() - clip.start);
+            clip.timing.window(clip.in, clip.out, first, end, clip.out);
+            clip.start += first;
+            if (clip.out - clip.in > reverse_batch(clip.source))
+                total += clip.out - clip.in;
+        }
+        const auto effect_passes = [&](const Clip &c) {
+            return int(blend(c)) + int(masked(c)) + (c.morphing() ? 2 : 0);
+        };
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &c = project.clips[i];
-            total += int(needs_engine(i)) + int(blend(c)) + int(masked(c)) + int(mix && any_audio && c.span()) + int(source_reaction && c.span());
-            if (c.morphing())
-                total += 2; // Render B and mix the two processed chains.
-            total += int(c.span() && (c.transition.frames || (i && project.clips[i - 1].transition.frames)));
+            const int intro = i == 0 ? warning_frames : 0;
+            if (c.timing.reverse && c.out - c.in > reverse_batch(c.source))
+                total += c.out - c.in;
+            total += c.frames() + (c.frames() + intro) * (int(needs_engine(i)) + effect_passes(c));
+            if (c.transition.frames || (i && project.clips[i - 1].transition.frames))
+                total += c.span() + intro;
         }
         const auto replaces_picture = [&](const Adjustment &layer) {
             return !warning_frames && layer.opacity == 100 && layer.effects.frames() == project.frames();
         };
         for (const auto &layer : adjustments) {
             const auto &c = layer.effects;
-            total += 1 + int(!replaces_picture(layer)) + int(c.primary_processed() || fx.mitigation) + int(blend(c)) + int(masked(c)) + (c.morphing() ? 2 : 0);
+            total += c.frames() * (1 + int(c.primary_processed() || fx.mitigation) + effect_passes(c));
+            if (!replaces_picture(layer))
+                total += output_frames;
         }
-        const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
+        const auto run = [&](const QString &program, const QStringList &args, const QString &label, int frames = 0) -> QString {
             if (cancel)
                 return "Cancelled";
-            progress(step++, total, label);
+            const auto report = [&](int frame) {
+                if (progress && total > 0)
+                    progress(int((rendered + frame) * 100000 / total), 100000, label);
+            };
+            report(0);
+            QElapsedTimer interval;
+            interval.start();
             if (log)
                 log(label + "\n" + tool_command(program, args));
             QProcess process;
@@ -992,6 +1025,17 @@ namespace acmxvk::timeline {
                 QString text = QString::fromLocal8Bit(pending.left(end));
                 pending.remove(0, end);
                 text.replace("\r\n", "\n").replace('\r', '\n');
+                if (frames && !finished && interval.elapsed() >= 250) {
+                    // Both tools stream frame counters, often several per read.
+                    static const QRegularExpression counter(QStringLiteral(R"((?:^|\n)(?:frame=\s*|acmxvk: \[[^\]]+\] Frame )(\d+))"));
+                    auto matches = counter.globalMatch(text);
+                    int current = 0;
+                    while (matches.hasNext())
+                        current = matches.next().captured(1).toInt();
+                    if (current > 0)
+                        report(std::min(frames - 1, current));
+                    interval.restart();
+                }
                 while (text.endsWith('\n'))
                     text.chop(1);
                 if (!text.isEmpty())
@@ -1018,6 +1062,7 @@ namespace acmxvk::timeline {
                 return label + " / Deep Dream frame failed. Check the render log.";
             if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
                 return label + QString(" failed (exit %1)\n").arg(process.exitCode()) + QString::fromLocal8Bit(tail);
+            rendered += frames;
             return {};
         };
 
@@ -1041,13 +1086,11 @@ namespace acmxvk::timeline {
             if (!timing.reverse)
                 return {};
             auto media = project.media.at(clip.source);
-            const qint64 pixels = qint64(media.size.width()) * media.size.height();
-            const int batch = qBound(1, int((96 * 1024 * 1024) / std::max<qint64>(1, pixels)), 30 * project.fps);
+            const int batch = reverse_batch(clip.source);
             const int length = clip.out - clip.in;
             if (length <= batch)
                 return {};
             const int parts = (length + batch - 1) / batch;
-            total += parts + 1;
             const QString prefix = "reverse" + QString::number(project.media.size());
             QByteArray list;
             QStringList files;
@@ -1065,7 +1108,7 @@ namespace acmxvk::timeline {
                 if (audio && media.audio)
                     args << "-map" << "0:a:0" << "-af" << backwards.sound_filter(skip, end - start, project.fps) << "-ac" << "2" << "-c:a" << "pcm_s16le";
                 args << file;
-                const auto error = run(tools.ffmpeg, args, QString("Reversing source  /  %1 of %2").arg(files.size() + 1).arg(parts));
+                const auto error = run(tools.ffmpeg, args, QString("Reversing source  /  %1 of %2").arg(files.size() + 1).arg(parts), end - start);
                 if (!error.isEmpty())
                     return error;
                 files << file;
@@ -1098,12 +1141,6 @@ namespace acmxvk::timeline {
                 return error;
         }
         for (auto &clip : overlays) {
-            if (!clip.timing.reverse)
-                continue;
-            const int first = std::max(0, project.timeline_offset - clip.start);
-            const int end = std::min(clip.frames(), project.timeline_offset + project.frames() - clip.start);
-            clip.timing.window(clip.in, clip.out, first, end, clip.out);
-            clip.start += first;
             const auto error = reverse_source(clip, false, clip.source_alpha);
             if (!error.isEmpty())
                 return error;
@@ -1170,7 +1207,7 @@ namespace acmxvk::timeline {
                 }
                 if (warning)
                     args << "--photosensitivity-warning";
-                const auto issue = run(tools.acmxvk, args, stage + "  /  " + label);
+                const auto issue = run(tools.acmxvk, args, stage + "  /  " + label, video_frames);
                 return issue.isEmpty() ? check_video(path) : issue;
             };
             const auto merge = [&](const QString &key, const QString &base, const QString &target, const QString &result) -> QString {
@@ -1202,7 +1239,7 @@ namespace acmxvk::timeline {
                 args << "-i" << base << "-i" << target << "-f" << "rawvideo" << "-pix_fmt" << "yuv420p" << "-s" << "2x2" << "-framerate" << fps << "-i" << matte
                      << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << result;
                 const auto stage = strength ? "Blending effect strength  /  " : "Morphing shader chains  /  ";
-                const auto issue = run(tools.ffmpeg, args, stage + label);
+                const auto issue = run(tools.ffmpeg, args, stage + label, video_frames);
                 return issue.isEmpty() ? check_video(result) : issue;
             };
 
@@ -1261,7 +1298,7 @@ namespace acmxvk::timeline {
                 auto args = ffmpeg_options;
                 args << "-i" << video << "-i" << input << RegionMask::input(matte, project.size, project.fps)
                      << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << result;
-                error = run(tools.ffmpeg, args, "Masking effects  /  " + label);
+                error = run(tools.ffmpeg, args, "Masking effects  /  " + label, video_frames);
                 if (error.isEmpty())
                     error = check_video(result);
                 if (!error.isEmpty())
@@ -1332,7 +1369,7 @@ namespace acmxvk::timeline {
                 analysis += "file " + file.toLatin1() + "\n";
             }
             timeline_frame += c.span();
-            QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
+            QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label, c.frames());
             if (!error.isEmpty())
                 return error;
             QString video;
@@ -1356,7 +1393,7 @@ namespace acmxvk::timeline {
                 }
                 video = "segment" + id + ".mkv";
                 args << "-frames:v" << QString::number(length) << video;
-                error = run(tools.ffmpeg, args, stage + "  /  " + label);
+                error = run(tools.ffmpeg, args, stage + "  /  " + label, length);
                 if (!error.isEmpty()) {
                     if (incoming && project.clips[i - 1].transition.vulkan && !cancel)
                         return "Vulkan transition failed. Use FFmpeg with xfade_vulkan and a Vulkan device, or select CPU in Transitions.\n" + error;
@@ -1396,7 +1433,7 @@ namespace acmxvk::timeline {
                     return "Cannot write video mask.";
             }
             const auto args = ffmpeg_options + video_input + project.composite_arguments(batch, warning_frames) + QStringList{path};
-            const auto issue = run(tools.ffmpeg, args, QString("Compositing video tracks %1 / %2").arg(k / batch_size + 1).arg(batches));
+            const auto issue = run(tools.ffmpeg, args, QString("Compositing video tracks %1 / %2").arg(k / batch_size + 1).arg(batches), output_frames);
             if (!issue.isEmpty())
                 return issue;
             use_composite(path);
@@ -1420,7 +1457,7 @@ namespace acmxvk::timeline {
             }
             prepare << "-map" << "0:v" << "-vf" << QString("trim=start_frame=%1:end_frame=%2,settb=1/%3,setpts=N,format=yuv420p").arg(offset).arg(offset + c.frames()).arg(fps)
                     << "-r" << fps << "-c:v" << "ffv1" << input;
-            auto issue = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
+            auto issue = run(tools.ffmpeg, prepare, "Preparing  /  " + label, c.frames());
             if (!issue.isEmpty())
                 return issue;
             QString processed;
@@ -1441,7 +1478,7 @@ namespace acmxvk::timeline {
                                     .arg(fps).arg(offset).arg((100 - layer.opacity) / 100.0);
             auto args = ffmpeg_options + video_input;
             args << "-i" << processed << "-filter_complex" << filter << "-map" << "[out]" << "-an" << "-r" << fps << "-c:v" << "ffv1" << path;
-            issue = run(tools.ffmpeg, args, "Compositing  /  " + label);
+            issue = run(tools.ffmpeg, args, "Compositing  /  " + label, output_frames);
             if (!issue.isEmpty())
                 return issue;
             QFile::remove(work.filePath(processed));
@@ -1459,7 +1496,7 @@ namespace acmxvk::timeline {
         if (fx.flip)
             video_filter += settings.warning ? ",vflip=enable='gte(t,4)'" : ",vflip";
         encode << "-vf" << video_filter << "-r" << fps << settings.arguments(any_audio) << result;
-        const QString error = run(tools.ffmpeg, encode, "Encoding " + settings.encoder + " / " + settings.container.toUpper());
+        const QString error = run(tools.ffmpeg, encode, "Encoding " + settings.encoder + " / " + settings.container.toUpper(), output_frames);
         if (!error.isEmpty() || cancel)
             return cancel ? QString("Cancelled") : error;
         // Matroska and WebM need not store nb_frames. Use FFmpeg's final encoded count.
@@ -1478,6 +1515,8 @@ namespace acmxvk::timeline {
             return "Cancelled";
         if (!QFile::rename(work.filePath(result), destination))
             return "Cannot publish the completed video. Check the destination path.";
+        if (progress)
+            progress(100000, 100000, "Render complete");
         return {};
     }
 } // namespace acmxvk::timeline

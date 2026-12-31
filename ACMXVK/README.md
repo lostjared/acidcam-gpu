@@ -170,6 +170,60 @@ Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
 
+### Workspace layout
+
+Drag the title bar of **Media bin**, **Source monitor**, **Clip inspector**
+or **Timeline** to move a panel. Drop it on an edge to dock it, or over
+another panel to group them as tabs. Drag a divider to resize the panels.
+Double-click a title bar to float the panel or dock it again.
+
+Close a panel to hide it. Use **Workspace** in the top toolbar to bring
+it back. The editor remembers the last layout and window size when you
+close it. These preferences apply across projects on this computer.
+
+- **Save layout** keeps one favorite arrangement. Saving again replaces it.
+- **Restore saved layout** brings back that arrangement.
+- **Reset to default** puts the three editing panels above the timeline
+  and leaves your saved layout available.
+
+### Timeline keyboard shortcuts
+
+Press **F1** or click **Shortcuts** in the footer to search by action or
+key. Click the ruler or press **F6** to focus the timeline, including
+when it is floating. Text fields, number controls and lists keep their
+own editing and navigation keys.
+
+| Keys | Action |
+| --- | --- |
+| Space | Play or pause |
+| J / K / L | Rewind, pause or play forward. Repeat J or L to cycle through 1×, 2× and 4×. Reverse and fast playback are silent. |
+| Left / Right | Step one frame. Hold Shift for one second or Ctrl to jump between cuts. |
+| Home / End | Go to the first or last frame of the clip. Hold Ctrl for the whole timeline. |
+| I / O | Set the first or last included frame of a selection |
+| Shift+I / Shift+O | Jump to the first or last selected frame |
+| Shift+Z / Ctrl+Shift+X | Select the current clip’s range or clear the selection |
+| Ctrl+Space / Ctrl+Shift+Space | Play or loop the selection in the source monitor |
+| Ctrl+K or Shift+R | Split the V1 clip at the playhead |
+| Ctrl+D / Delete | Duplicate or remove the current V1 clip |
+| Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z | Undo or redo |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy or paste clip effects |
+| Ctrl+F / P | Find a shader or preview effects from the playhead |
+| G or Ctrl+M / Ctrl+Shift+M | Name a marker or a region |
+| Alt+Left / Alt+Right | Visit the previous or next marker, region start or beat |
+| S | Toggle snapping |
+| Ctrl+wheel | Zoom at the pointer |
+| Ctrl+plus / Ctrl+minus / Ctrl+0 | Zoom in, zoom out or fit the timeline |
+| Ctrl+I / Ctrl+Shift+F | Import media or insert a freeze frame |
+| Ctrl+Enter / Ctrl+Shift+R | Render the whole timeline or a region |
+| Ctrl+Shift+Q / Ctrl+L | Open the render queue or toggle the log |
+
+For a precise export, press **I**, scrub or step to the last frame you
+want, then press **O**. The editor keeps the selection while you scrub.
+The [region export dialog](#render-a-region) shows the first excluded frame
+as **Out**. For example, pressing I at 85 and O at 160 selects 76 frames
+and sets Out to 161. Name the range with **Ctrl+Shift+M** to keep it in
+the project.
+
 ### Autosave and crash recovery
 
 Timeline Editor starts a background autosave about two seconds after an
@@ -406,6 +460,33 @@ The export keeps the timing of transitions, keyframes, layers and audio.
 Effects that depend on previous frames can look different near the start
 because processing begins at In. If enabled, the photosensitivity warning
 adds four seconds before the selected frames.
+
+### Render queue
+
+1. Open **Render queue...** in the timeline editor or press **Ctrl+Shift+Q**.
+2. Choose **Add timeline...** for the whole edit or **Add region...** for
+   a named region or an In/Out range. Choose a new output filename for
+   each job. Existing files and names reserved by another job are protected.
+3. Each job keeps a copy of the edit and its output settings. You can change
+   **Timeline Properties**, edit the timeline or open another project before
+   adding the next job. Keep the original media and effect files available.
+4. Use **Move up** and **Move down** to order the jobs, then click **Start
+   queue**. The render log opens and jobs run one at a time. You can hide
+   the queue and reopen it from the editor while rendering.
+
+**Est. finish** shows the approximate local time each job will finish.
+The remaining time covers the whole batch. Estimates use measured progress,
+frame counts and resolution. They can change with the effects and codecs.
+
+**Stop after current** lets the active job finish. **Cancel current** stops
+it immediately. Both leave the remaining jobs waiting for **Start queue**.
+A failed job lets the next job run. Select a failed or cancelled job and
+click **Retry** to put it at the end of the list. The editor shows a summary
+when the batch finishes or stops.
+
+The queue lasts until you close the timeline editor. Saving a project
+doesn't save its queue. The usual **Render** and **Render region...** buttons
+still export immediately.
 
 ### Timeline Properties
 

@@ -4,9 +4,12 @@
 #include "timeline-automation.hpp"
 #include "timeline-playback.hpp"
 #include "timeline-preview.hpp"
+#include "timeline-queue-dialog.hpp"
 #include "timeline-recovery.hpp"
 #include "timeline-relink.hpp"
+#include "timeline-shortcuts.hpp"
 #include "timeline-waveform.hpp"
+#include "timeline-workspace.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <algorithm>
@@ -93,10 +96,11 @@ namespace acmxvk::timeline {
                     setFixedHeight(31);
                     setMouseTracking(true);
                     setObjectName("timelineRuler");
-                    setToolTip("Shift-drag to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
+                    setToolTip("Shift-drag or use I and O to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
                 }
                 void paintEvent(QPaintEvent *event) override { tracks.paint_ruler(event); }
                 void mousePressEvent(QMouseEvent *event) override {
+                    tracks.setFocus(Qt::MouseFocusReason);
                     const int index = tracks.mark_at(event->pos());
                     label_press = index >= 0 && event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier);
                     if (label_press)
@@ -121,7 +125,7 @@ namespace acmxvk::timeline {
                             setToolTip("<qt>" + text + "<br>Click to select. Double-click to edit.</qt>");
                             return;
                         }
-                        setToolTip("Shift-drag to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
+                        setToolTip("Shift-drag or use I and O to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
                     }
                     if (!label_press)
                         tracks.mouseMoveEvent(event);
@@ -149,6 +153,7 @@ namespace acmxvk::timeline {
             int selected = -1;
             int range_first = 0;
             int range_end = 0;
+            bool pinned_range = false;
             double scale = 1;
             std::function<void(int)> seek;
             std::function<void(int, bool)> activate_mark;
@@ -165,6 +170,7 @@ namespace acmxvk::timeline {
             std::function<void(int)> edit_join;
 
             explicit Tracks(const Project &edit) : project(edit) {
+                setFocusPolicy(Qt::ClickFocus);
                 setFixedHeight(audio_top + audio_height);
                 connect(&waveforms, &WaveformCache::changed, this, [this] { update(0, audio_top + video_height(), width(), height() - audio_top - video_height()); });
                 setMouseTracking(true);
@@ -241,6 +247,7 @@ namespace acmxvk::timeline {
             int drop_frame = 0;
             int drop_lane = 2;
             void mark_range(int pos) {
+                pinned_range = false;
                 range_first = std::min(range_anchor, pos);
                 range_end = std::max(range_anchor, pos) + 1;
                 ruler->update();
@@ -366,6 +373,7 @@ namespace acmxvk::timeline {
             void mousePressEvent(QMouseEvent *event) override {
                 if (event->button() != Qt::LeftButton || project.clips.isEmpty())
                     return;
+                setFocus(Qt::MouseFocusReason);
                 const int pos = frame(event->pos().x());
                 const int y = event->pos().y() - video_height();
                 if (event->pos().y() < ruler->height() && event->modifiers().testFlag(Qt::ShiftModifier)) {
@@ -374,7 +382,8 @@ namespace acmxvk::timeline {
                     seek(pos);
                     return;
                 }
-                range_first = range_end = 0;
+                if (!pinned_range)
+                    range_first = range_end = 0;
                 ruler->update();
                 hover = edge_at(event->pos());
                 if (hover.index >= 0) {
@@ -967,6 +976,31 @@ namespace acmxvk::timeline {
             }
         };
 
+        // Wrap at a group boundary before Qt starts clipping button labels.
+        class ControlBar : public QWidget {
+            QBoxLayout *line = new QHBoxLayout(this);
+
+          public:
+            QHBoxLayout *first = new QHBoxLayout;
+            QHBoxLayout *second = new QHBoxLayout;
+            ControlBar() {
+                line->setContentsMargins(0, 0, 0, 0);
+                line->addLayout(first);
+                line->addLayout(second, 1);
+                setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            }
+            QSize minimumSizeHint() const override {
+                return {std::max(first->sizeHint().width(), second->sizeHint().width()), line->minimumSize().height()};
+            }
+            bool event(QEvent *event) override {
+                if (event->type() == QEvent::Resize || event->type() == QEvent::LayoutRequest) {
+                    const int needed = first->sizeHint().width() + second->sizeHint().width() + line->spacing();
+                    line->setDirection(width() < needed ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+                }
+                return QWidget::event(event);
+            }
+        };
+
         class Editor : public QDialog {
           public:
             Editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &chain, const QString &performance);
@@ -1006,12 +1040,16 @@ namespace acmxvk::timeline {
             QWidget *ruler_gap = new QWidget;
             QSlider *zoom = new QSlider(Qt::Horizontal);
             QLabel *clock = new QLabel;
-            QGroupBox *viewer = new QGroupBox("Source monitor");
+            QWidget *viewer = new QWidget;
             QLabel *monitor = new QLabel;
+            QImage monitor_frame;
             QLabel *status = new QLabel;
             Console *console = new Console(this);
             QPushButton *log_toggle = nullptr;
             QWidget *workspace = new QWidget;
+            TimelineWorkspace *panels = nullptr;
+            TimelineShortcuts *keys = new TimelineShortcuts(this);
+            Transport transport_mode;
             QProgressBar *progress = new QProgressBar;
             QPushButton *cancel = nullptr;
             QListWidget *bin = new QListWidget;
@@ -1039,7 +1077,7 @@ namespace acmxvk::timeline {
             QPushButton *freeze = nullptr;
             QSpinBox *in = new QSpinBox;
             QSpinBox *out = new QSpinBox;
-            QGroupBox *inspector = new QGroupBox("Clip");
+            QWidget *inspector = new QWidget;
             QPushButton *play = nullptr;
             QPushButton *export_video = nullptr;
             QPushButton *undo = nullptr;
@@ -1065,12 +1103,9 @@ namespace acmxvk::timeline {
             QPushButton *cached_play = nullptr;
             bool autoplay = false;
             bool pending_preview = false;
-            struct Export {
-                Project job;
-                QString destination;
-                QString region;
-            };
-            std::optional<Export> pending_export;
+            QueueDialog *queue_window = new QueueDialog(this);
+            RenderQueue &queue = queue_window->queue;
+            std::optional<RenderRequest> pending_export;
             bool playing = false;
             bool exporting = false;
             std::atomic_bool cancelled{false};
@@ -1093,6 +1128,10 @@ namespace acmxvk::timeline {
             void append(int source);
             void shift(int src, int dst);
             void cut();
+            void bind_shortcuts(QTabWidget *tabs, QCheckBox *snap);
+            void set_range(int first, int end);
+            void play_source(Transport mode = {});
+            void shuttle(int direction);
             void stop_monitor();
             void show_video(const QString &file = {}, int origin = -1);
             void show_log();
@@ -1100,8 +1139,9 @@ namespace acmxvk::timeline {
             enum class PreviewMode { Automatic, FromPlayhead, Cached };
             void request_preview(PreviewMode mode);
             void play_cached();
-            void export_project(bool region = false);
-            void start_job(const Project &job, const QString &destination, bool preview, const QString &region = {});
+            void export_project(bool region = false, bool enqueue = false);
+            void begin_export(RenderRequest request);
+            void start_job(RenderRequest request, bool preview);
             void preview_finished(const QString &error);
             void mark_dirty();
             void autosave();
@@ -1139,18 +1179,21 @@ namespace acmxvk::timeline {
                 box->addLayout(layout);
                 return layout;
             };
-            const auto button = [this](QBoxLayout *box, const QString &text, const std::function<void()> &action, QKeySequence key = {}) {
+            const auto button = [this](QBoxLayout *box, const QString &text, const std::function<void()> &action, QKeySequence key = {},
+                                       const QString &group = "Project", TimelineShortcuts::Scope scope = TimelineShortcuts::Command) {
                 auto *b = new QPushButton(text);
                 b->setAutoDefault(false);
                 box->addWidget(b);
                 connect(b, &QPushButton::clicked, this, action);
                 if (!key.isEmpty()) {
-                    b->setShortcut(key);
+                    keys->bind(group, text, {key.toString()}, [b] { b->click(); }, scope);
                     b->setToolTip(key.toString(QKeySequence::NativeText));
                 }
                 return b;
             };
-            auto *top = row(root);
+            auto *project_bar = new ControlBar;
+            root->addWidget(project_bar);
+            auto *top = project_bar->first;
             top->addWidget(new QLabel("<b>ACMXVK &nbsp; / &nbsp; TIMELINE</b>"));
             button(
                 top,
@@ -1173,8 +1216,15 @@ namespace acmxvk::timeline {
             button(top, "Save", [this] { save(false); }, QKeySequence::Save);
             button(top, "Save as", [this] { save(true); }, QKeySequence::SaveAs);
             button(top, "Recover...", [this] { recover(false); })->setToolTip("Restore an unsaved timeline from an interrupted session.");
-            undo = button(top, "Undo", [this] { restore(undo_stack, redo_stack); }, QKeySequence::Undo);
-            redo = button(top, "Redo", [this] { restore(redo_stack, undo_stack); }, QKeySequence::Redo);
+            undo = button(top, "Undo", [this] { restore(undo_stack, redo_stack); }, QKeySequence::Undo, "Edit", TimelineShortcuts::Edit);
+            redo = button(top, "Redo", [this] { restore(redo_stack, undo_stack); });
+            keys->bind("Edit", "Redo", {"Ctrl+Y", "Ctrl+Shift+Z"}, [this] { redo->click(); });
+            redo->setToolTip("Ctrl+Y or Ctrl+Shift+Z");
+            auto *workspace_menu = new QPushButton("Workspace");
+            workspace_menu->setAutoDefault(false);
+            workspace_menu->setToolTip("Show panels or save a layout. Drag panel titles to rearrange or double-click to float.");
+            top->addWidget(workspace_menu);
+            top = project_bar->second;
             top->addStretch();
             size->addItems({"1280x720", "1920x1080", "3840x2160", "1080x1920", "720x1280", "1080x1080"});
             fps->addItems({"24", "25", "30", "50", "60"});
@@ -1193,15 +1243,13 @@ namespace acmxvk::timeline {
                 refresh();
                 status->setText("Timeline properties updated. Save to keep them with this project.");
             });
-            button(top, "Render region...", [this] { export_project(true); }, QKeySequence("Ctrl+Shift+R"))
+            button(top, "Render region...", [this] { export_project(true); }, QKeySequence("Ctrl+Shift+R"), "Export")
                 ->setToolTip("Export the selection, a named region or an exact frame range (Ctrl+Shift+R).");
             export_video = button(top, "Render...", [this] { export_project(); });
+            keys->bind("Export", "Render timeline", {"Ctrl+Return", "Ctrl+Enter"}, [this] { export_video->click(); });
             export_video->setStyleSheet("background:#9b352f; border:1px solid #f27866; font-weight:bold;");
-            auto *panes = new QSplitter(Qt::Horizontal);
-            panes->setChildrenCollapsible(false);
-            root->addWidget(panes, 1);
-
-            auto *sources = new QGroupBox("Media bin");
+            auto *sources = new QWidget;
+            sources->setMinimumWidth(202);
             auto *left = new QVBoxLayout(sources);
             bin->setMinimumWidth(150);
             bin->setObjectName("media");
@@ -1212,7 +1260,7 @@ namespace acmxvk::timeline {
             button(left, "+ Add videos / images", [this] {
                 stop_monitor();
                 add_media(QFileDialog::getOpenFileNames(this, "Add to timeline", {}, timeline_media_filter()));
-            });
+            }, QKeySequence("Ctrl+I"));
             button(left, "Append selected again", [this] { append(bin->currentRow()); });
             button(left, "Relink media...", [this] {
                 stop_monitor();
@@ -1342,10 +1390,10 @@ namespace acmxvk::timeline {
                     refresh_previews();
                 }
             });
-            panes->addWidget(sources);
-
             auto *center = new QVBoxLayout(viewer);
+            viewer->setMinimumWidth(355);
             monitor->setMinimumSize(260, 146);
+            monitor->installEventFilter(this);
             monitor->setAlignment(Qt::AlignCenter);
             monitor->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
             monitor->setStyleSheet("background:#07090d; color:#aab6c7;");
@@ -1360,13 +1408,10 @@ namespace acmxvk::timeline {
             play = button(transport, "Play", [this] {
                 if (playing)
                     stop_monitor();
-                else if (!project.clips.isEmpty()) {
-                    stop_monitor();
-                    playing = true;
-                    play->setText("Pause");
-                    show_video();
-                }
+                else
+                    play_source();
             });
+            play->setToolTip("Space to play or pause. J / K / L to rewind, pause or play forward.");
             play->setMinimumWidth(play->fontMetrics().horizontalAdvance("Pause") + 24);
             button(transport, "+1 frame", [this] { select(state.frame + 1); });
             transport->addStretch();
@@ -1388,9 +1433,8 @@ namespace acmxvk::timeline {
                         cancelled = true;
                 }
             });
-            panes->addWidget(viewer);
-
             auto *right = new QVBoxLayout(inspector);
+            inspector->setMinimumWidth(365);
             right->setContentsMargins(5, 4, 5, 4);
             right->setSpacing(4);
             auto *trim = row(right);
@@ -1443,7 +1487,11 @@ namespace acmxvk::timeline {
                 project = edited;
                 refresh();
                 status->setText("Freeze inserted. Drag its edges or use Duration to change the hold.");
-            }, QKeySequence("Ctrl+Shift+F"));
+            });
+            keys->bind("Edit", "Freeze frame", {"Ctrl+Shift+F"}, [this] {
+                if (!freeze->isHidden())
+                    freeze->click();
+            });
             freeze->setToolTip("Insert a hold before the current frame. Clip effects keep running and linked audio pauses. (Ctrl+Shift+F)");
             auto *flags = row(right);
             flags->addWidget(mute);
@@ -1471,7 +1519,7 @@ namespace acmxvk::timeline {
             stack->setContentsMargins(4, 4, 4, 4);
             stack->setSpacing(4);
             auto *search = row(stack);
-            shader_search->setPlaceholderText("Type to search shaders...");
+            shader_search->setPlaceholderText("Search shaders  /  Ctrl+F");
             search->addWidget(shader_search, 1);
             search->addWidget(match_count);
             shader_results->setModel(matches);
@@ -1614,11 +1662,15 @@ namespace acmxvk::timeline {
                     alter([checked](Clip &c) { c.dream.enabled = checked; });
             });
             right->addWidget(tabs);
-            panes->addWidget(inspector);
-            panes->setSizes({230, 650, 360});
-
-            auto *edit = row(root);
-            button(edit, "Split at playhead", [this] { cut(); }, QKeySequence("Ctrl+K"));
+            auto *timeline = new QWidget;
+            auto *sequence = new QVBoxLayout(timeline);
+            sequence->setContentsMargins(4, 4, 4, 4);
+            auto *bar = new ControlBar;
+            bar->setStyleSheet("QPushButton {padding:4px 5px;}");
+            sequence->addWidget(bar);
+            auto *edit = bar->first;
+            button(edit, "Split at playhead", [this] { cut(); })->setToolTip("Ctrl+K or Shift+R");
+            keys->bind("Edit", "Split at playhead", {"Ctrl+K", "Shift+R"}, [this] { cut(); });
             button(edit, "Earlier", [this] { shift(tracks->selected, tracks->selected - 1); });
             button(edit, "Later", [this] { shift(tracks->selected, tracks->selected + 1); });
             button(edit, "Duplicate", [this] {
@@ -1631,7 +1683,7 @@ namespace acmxvk::timeline {
                 project.clips.insert(i + 1, copy);
                 state.frame = project.start(i + 1);
                 refresh();
-            });
+            }, QKeySequence("Ctrl+D"), "Edit", TimelineShortcuts::Edit);
             button(edit, "Delete clip", [this] {
                 if (tracks->selected >= 0) {
                     snapshot();
@@ -1640,15 +1692,15 @@ namespace acmxvk::timeline {
                     project.clips.removeAt(tracks->selected);
                     refresh();
                 }
-            });
+            }, QKeySequence("Delete"), "Edit", TimelineShortcuts::Edit);
             button(edit, "Copy FX", [this] {
                 if (tracks->selected >= 0) {
                     copied = project.clips[tracks->selected];
                     paste_fx->setEnabled(true);
                     status->setText("Copied effects from clip " + QString::number(tracks->selected + 1));
                 }
-            });
-            paste_fx = button(edit, "Paste FX", [this] { alter([&](Clip &c) { c.copy_effects(copied); }); });
+            }, QKeySequence("Ctrl+Shift+C"), "Edit", TimelineShortcuts::Edit);
+            paste_fx = button(edit, "Paste FX", [this] { alter([&](Clip &c) { c.copy_effects(copied); }); }, QKeySequence("Ctrl+Shift+V"), "Edit", TimelineShortcuts::Edit);
             paste_fx->setEnabled(false);
             presets = button(edit, "FX presets...", [this] {
                 stop_monitor();
@@ -1697,6 +1749,7 @@ namespace acmxvk::timeline {
                 if (preview)
                     request_preview(PreviewMode::FromPlayhead);
             };
+            edit = bar->second;
             transitions = button(edit, "Transitions...", [this] {
                 int i = tracks->selected;
                 if (i > 0 && (i + 1 == project.clips.size() || state.frame - project.start(i) < project.clips[i - 1].transition.frames))
@@ -1719,16 +1772,18 @@ namespace acmxvk::timeline {
             beats->setToolTip("Detect or clear beats and audio peaks. Named markers and regions stay in place.");
             marks = button(edit, "Markers...", [this] { manage_marks(MarkAction::Manage); });
             marks->setToolTip("Ctrl+M adds a marker. Shift-drag the ruler and press Ctrl+Shift+M to name the range.");
-            connect(new QShortcut(QKeySequence("Ctrl+M"), workspace), &QShortcut::activated, this, [this] { manage_marks(MarkAction::AddPoint); });
-            connect(new QShortcut(QKeySequence("Ctrl+Shift+M"), workspace), &QShortcut::activated, this, [this] { manage_marks(MarkAction::AddRegion); });
+            keys->bind("Markers", "Name a marker", {"Ctrl+M", "G"}, [this] { manage_marks(MarkAction::AddPoint); });
+            keys->bind("Markers", "Name a region", {"Ctrl+Shift+M"}, [this] { manage_marks(MarkAction::AddRegion); });
             tracks->activate_mark = [this](int index, bool edit) {
                 if (edit)
                     manage_marks(MarkAction::Edit, index);
                 else
                     select_mark(index);
             };
-            previous_marker = button(edit, "<", [this] { jump_marker(false); }, QKeySequence("Alt+Left"));
-            next_marker = button(edit, ">", [this] { jump_marker(true); }, QKeySequence("Alt+Right"));
+            previous_marker = button(edit, "<", [this] { jump_marker(false); });
+            next_marker = button(edit, ">", [this] { jump_marker(true); });
+            keys->bind("Markers", "Previous marker or beat", {"Alt+Left"}, [this] { jump_marker(false); }, TimelineShortcuts::Repeat);
+            keys->bind("Markers", "Next marker or beat", {"Alt+Right"}, [this] { jump_marker(true); }, TimelineShortcuts::Repeat);
             previous_marker->setToolTip("Previous marker (Alt+Left)");
             next_marker->setToolTip("Next marker (Alt+Right)");
             auto *automation = tracks->automation;
@@ -1748,11 +1803,12 @@ namespace acmxvk::timeline {
             connect(snap, &QCheckBox::toggled, this, [this](bool on) { tracks->snapping = on; });
             edit->addWidget(new QLabel("Zoom"));
             zoom->setRange(100, 5000);
+            zoom->setToolTip("Ctrl+wheel zooms at the pointer. Ctrl+0 fits the timeline.");
             zoom->setMaximumWidth(160);
             edit->addWidget(zoom);
             button(edit, "Fit", [this] { zoom->setValue(100); });
-            root->addWidget(automation->controls);
-            auto *lanes = row(root);
+            sequence->addWidget(automation->controls);
+            auto *lanes = row(sequence);
             auto *labels = new QVBoxLayout(headers);
             labels->setContentsMargins(0, 0, 0, 0);
             labels->setSpacing(0);
@@ -1806,6 +1862,9 @@ namespace acmxvk::timeline {
             scroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
             scroll->viewport()->installEventFilter(this);
             lanes->addWidget(scroll);
+            panels = new TimelineWorkspace(sources, viewer, inspector, timeline);
+            root->addWidget(panels, 1);
+            workspace_menu->setMenu(panels->create_menu(status));
             auto *footer = row(layout);
             footer->addWidget(status, 1);
             footer->addWidget(draft_status);
@@ -1819,9 +1878,33 @@ namespace acmxvk::timeline {
                 autoplay = pending_preview = false;
                 cancelled = true;
                 cancel->setEnabled(false);
+                if (queue.running())
+                    queue_window->cancelling();
                 status->setText("Cancelling...");
             });
             cancel->hide();
+            button(footer, "Shortcuts", [this] {
+                if (playing)
+                    stop_monitor();
+                keys->show_reference();
+            }, QKeySequence("F1"), "Workspace");
+            bind_shortcuts(tabs, snap);
+            auto *queue_button = button(footer, "Render queue...", [this] {
+                queue_window->show();
+                queue_window->raise();
+                queue_window->activateWindow();
+            }, QKeySequence("Ctrl+Shift+Q"), "Export", TimelineShortcuts::Always);
+            queue_button->setToolTip("Queue full timelines and regions for export (Ctrl+Shift+Q).");
+            queue_window->changed = [this, queue_button] {
+                const int count = queue.waiting() + int(queue.running());
+                queue_button->setText(count ? QString("Render queue (%1)...").arg(count) : "Render queue...");
+            };
+            queue_window->add_job = [this](bool region) { export_project(region, true); };
+            queue_window->start_queue = [this] {
+                if (!exporting && queue.start())
+                    begin_export(queue.entries().at(queue.current()).request);
+            };
+            queue_window->cancel_job = [this] { cancel->click(); };
             log_toggle = button(
                 footer,
                 "Show log",
@@ -1831,10 +1914,10 @@ namespace acmxvk::timeline {
                     else
                         show_log();
                 },
-                QKeySequence("Ctrl+L"));
+                QKeySequence("Ctrl+L"), "Export", TimelineShortcuts::Always);
             connect(console, &QDialog::finished, this, [this] { log_toggle->setText("Show log"); });
             status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            status->setText("Add or drop videos and images. Scrub the ruler, split a clip and select effects for each section.");
+            status->setText("Add or drop videos and images. Space plays, Ctrl+K splits and F1 lists shortcuts.");
             connect(zoom, &QSlider::valueChanged, this, [this] {
                 tracks->fit(scroll->viewport()->width(), zoom->value());
                 scroll->follow(qRound(state.frame * tracks->scale));
@@ -1927,6 +2010,7 @@ namespace acmxvk::timeline {
             });
             load_library();
             refresh();
+            panels->restore_editor_geometry();
             if (!performance.isEmpty())
                 open(performance);
             else
@@ -1999,7 +2083,7 @@ namespace acmxvk::timeline {
             time_header->setFixedSize(gutter->width(), tracks->ruler->height());
             headers->setFixedSize(gutter->width(), top + extra);
             tracks->setFixedHeight(top + extra);
-            scroll->setMaximumHeight(tracks->height() + 26);
+            // Keep the viewport aligned with the track labels in a tall dock.
             scroll->updateGeometry();
             if (reveal)
                 QTimer::singleShot(0, this, [this] { scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); });
@@ -2008,6 +2092,9 @@ namespace acmxvk::timeline {
         void Editor::refresh() {
             updating = true;
             tracks->cancel_trim();
+            if (tracks->pinned_range && status->text().startsWith("In "))
+                status->clear();
+            tracks->pinned_range = false;
             tracks->range_first = tracks->range_end = 0;
             // Markers are timeline positions. Keep them when video clips are
             // reordered, but drop positions beyond a shortened edit.
@@ -2019,6 +2106,7 @@ namespace acmxvk::timeline {
                 project.peak_markers = false;
             project.constrain_marks();
             marks->setEnabled(!project.clips.isEmpty());
+            queue_window->set_has_clips(!project.clips.isEmpty());
             beats->setEnabled(!project.clips.isEmpty());
             random_fx->setEnabled(!project.clips.isEmpty());
             adjustments->setEnabled(!project.clips.isEmpty());
@@ -2118,7 +2206,7 @@ namespace acmxvk::timeline {
                 const Clip &c = project.clips[i];
                 const bool held = c.timing.hold > 0;
                 const auto kind = project.media.at(c.source).image ? "Still image" : "Freeze frame";
-                inspector->setTitle(QString("Clip %1   /   ").arg(i + 1) + (held ? kind + QString("   /   %1 frames").arg(c.frames()) :
+                inspector->setWindowTitle(QString("Clip %1   /   ").arg(i + 1) + (held ? kind + QString("   /   %1 frames").arg(c.frames()) :
                                     "Source frames" + (c.timing.active() ? "   /   " + c.timing.label() : QString())));
                 freeze->setVisible(!held);
                 speed->setText(held ? "Duration..." : "Speed...");
@@ -2163,7 +2251,7 @@ namespace acmxvk::timeline {
                 }
                 chain->setCurrentRow(chain->count() - 1);
             } else {
-                inspector->setTitle("Select a clip");
+                inspector->setWindowTitle("Select a clip");
                 dream_enabled->setChecked(false);
                 dream_summary->clear();
                 dream_summary->setToolTip({});
@@ -2190,6 +2278,7 @@ namespace acmxvk::timeline {
         }
 
         void Editor::select_mark(int index) {
+            tracks->pinned_range = false;
             const auto &mark = project.marks.at(index);
             tracks->range_first = mark.region() ? mark.first : 0;
             tracks->range_end = mark.region() ? mark.end : 0;
@@ -2209,6 +2298,11 @@ namespace acmxvk::timeline {
             } else {
                 const auto it = std::lower_bound(markers.cbegin(), markers.cend(), state.frame);
                 frame = it == markers.cbegin() ? markers.last() : *(it - 1);
+            }
+            // Keep an In point while the user seeks to a marker to set Out.
+            if (tracks->pinned_range) {
+                select(frame);
+                return;
             }
             for (int i = 0; i < project.marks.size(); ++i) {
                 if (project.marks[i].first == frame) {
@@ -2382,11 +2476,123 @@ namespace acmxvk::timeline {
             status->setText("Split at " + timecode(state.frame, project.fps) + ". The right section is selected.");
         }
 
+        void Editor::bind_shortcuts(QTabWidget *tabs, QCheckBox *snap) {
+            using Keys = TimelineShortcuts;
+            keys->bind("Playback", "Play or pause", {"Space"}, [this] { play->click(); });
+            keys->bind("Playback", "Rewind at 1x, 2x or 4x", {"J"}, [this] { shuttle(-1); });
+            keys->bind("Playback", "Pause", {"K"}, [this] {
+                if (playing)
+                    stop_monitor();
+            });
+            keys->bind("Playback", "Forward at 1x, 2x or 4x", {"L"}, [this] { shuttle(1); });
+            keys->bind("Playback", "Preview effects from playhead", {"P"}, [this] { request_preview(PreviewMode::FromPlayhead); });
+            const auto seek = [this](const QString &label, const QString &key, std::function<int(int)> position) {
+                keys->bind("Navigate", label, {key}, [this, position] {
+                    if (tracks->selected >= 0)
+                        select(position(tracks->selected));
+                }, Keys::Repeat);
+            };
+            seek("Back one frame", "Left", [this](int) { return state.frame - 1; });
+            seek("Forward one frame", "Right", [this](int) { return state.frame + 1; });
+            seek("Back one second", "Shift+Left", [this](int) { return state.frame - project.fps; });
+            seek("Forward one second", "Shift+Right", [this](int) { return state.frame + project.fps; });
+            seek("Clip start", "Home", [this](int i) { return project.start(i); });
+            seek("Clip last frame", "End", [this](int i) { return project.start(i + 1) - 1; });
+            seek("Timeline start", "Ctrl+Home", [](int) { return 0; });
+            seek("Timeline last frame", "Ctrl+End", [this](int) { return project.frames() - 1; });
+            seek("Previous cut", "Ctrl+Left", [this](int i) {
+                const int first = project.start(i);
+                return i && state.frame == first ? project.start(i - 1) : first;
+            });
+            seek("Next cut", "Ctrl+Right", [this](int i) { return project.start(i + 1); });
+            keys->bind("Range", "Set In at playhead", {"I"}, [this] {
+                set_range(state.frame, tracks->range_end > state.frame ? tracks->range_end : project.frames());
+            });
+            keys->bind("Range", "Include playhead as last frame", {"O"}, [this] {
+                set_range(tracks->range_first <= state.frame ? tracks->range_first : 0, state.frame + 1);
+            });
+            keys->bind("Range", "Select current clip", {"Shift+Z"}, [this] {
+                const int i = tracks->selected;
+                if (i >= 0)
+                    set_range(project.start(i), project.start(i + 1));
+            });
+            keys->bind("Range", "Clear selection", {"Ctrl+Shift+X"}, [this] { set_range(0, 0); });
+            seek("Range start", "Shift+I", [this](int) { return tracks->range_end ? tracks->range_first : state.frame; });
+            seek("Range last frame", "Shift+O", [this](int) { return tracks->range_end ? tracks->range_end - 1 : state.frame; });
+            keys->bind("Range", "Play selection", {"Ctrl+Space"}, [this] { play_source({1, tracks->range_end}); });
+            keys->bind("Range", "Loop selection", {"Ctrl+Shift+Space"}, [this] { play_source({1, tracks->range_end, true}); });
+            keys->bind("View", "Zoom in", {"Ctrl++", "Ctrl+=", "Ctrl+Shift++"}, [this] {
+                zoom->setValue(qRound(zoom->value() * 1.25));
+            }, Keys::Repeat);
+            keys->bind("View", "Zoom out", {"Ctrl+-"}, [this] { zoom->setValue(qRound(zoom->value() / 1.25)); }, Keys::Repeat);
+            keys->bind("View", "Fit timeline", {"Ctrl+0"}, [this] { zoom->setValue(100); });
+            keys->bind("Edit", "Toggle snapping", {"S"}, [snap] { snap->toggle(); });
+            const auto focus_panel = [](QWidget *content) {
+                auto *dock = content->parentWidget();
+                dock->show();
+                dock->raise();
+                dock->window()->activateWindow();
+            };
+            keys->bind("Workspace", "Find a shader", {"Ctrl+F"}, [this, tabs, focus_panel] {
+                if (tracks->selected < 0) {
+                    status->setText("Select a clip to search for shaders.");
+                    return;
+                }
+                focus_panel(inspector);
+                tabs->setCurrentIndex(0);
+                shader_search->setFocus();
+                shader_search->selectAll();
+            }, Keys::Command);
+            keys->bind("Workspace", "Focus timeline", {"F6"}, [this, focus_panel] {
+                focus_panel(scroll->parentWidget());
+                tracks->setFocus();
+            }, Keys::Command);
+        }
+
+        void Editor::set_range(int first, int end) {
+            if (tracks->selected < 0)
+                return;
+            if (transport_mode.end > 0)
+                stop_monitor();
+            tracks->pinned_range = end > first;
+            tracks->range_first = first;
+            tracks->range_end = end;
+            tracks->ruler->update();
+            tracks->update();
+            status->setText(end > first ? QString("In %1   /   Out %2 (excluded)   /   %3 frames   /   Ctrl+Space to play")
+                                              .arg(timecode(first, project.fps), timecode(end, project.fps)).arg(end - first)
+                                        : QString("Range cleared."));
+        }
+
+        void Editor::play_source(Transport mode) {
+            if (tracks->selected < 0)
+                return;
+            if (mode.end == 0) {
+                status->setText("Set a range with I and O, or press Shift+Z for the current clip.");
+                return;
+            }
+            stop_monitor();
+            if (mode.end > 0)
+                select(tracks->range_first, false);
+            transport_mode = mode;
+            playing = true;
+            play->setText("Pause");
+            show_video();
+        }
+
+        void Editor::shuttle(int direction) {
+            const int rate = playing && transport_mode.rate * direction > 0 ? std::abs(transport_mode.rate) : 0;
+            play_source({direction * (rate == 1 ? 2 : rate == 2 ? 4 : 1)});
+        }
+
         void Editor::stop_monitor() {
             preview_timer.stop();
             autoplay = pending_preview = false;
             debounce.stop();
             playing = false;
+            if (transport_mode.rate != 1 || transport_mode.end > 0)
+                viewer->setWindowTitle("Source monitor");
+            transport_mode = {};
             play->setText("Play");
             if (playback) {
                 playback->requestInterruption();
@@ -2411,10 +2617,18 @@ namespace acmxvk::timeline {
             if (i < 0)
                 return;
             const bool proxy = !file.isEmpty();
-            viewer->setTitle(proxy ? "Effects preview" : "Source monitor");
-            const auto display = [this](const QImage &image) { monitor->setPixmap(QPixmap::fromImage(image.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation))); };
+            QString title = proxy ? "Effects preview" : "Source monitor";
+            if (transport_mode.rate != 1)
+                title += QString("   /   %1x   /   Silent").arg(transport_mode.rate);
+            else if (transport_mode.end > 0)
+                title += transport_mode.loop ? "   /   Loop selection" : "   /   Play selection";
+            viewer->setWindowTitle(title);
+            const auto display = [this](const QImage &image) {
+                monitor_frame = image;
+                monitor->setPixmap(QPixmap::fromImage(image.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+            };
             if (playing) {
-                auto *player = playback = new Playback(project, state.frame, file, tools.ffmpeg, this, origin);
+                auto *player = playback = new Playback(project, state.frame, file, tools.ffmpeg, this, origin, transport_mode);
                 connect(player, &Playback::frameReady, this, [this, player, display](int frame, const QImage &image) {
                     if (player == playback) {
                         display(image);
@@ -2463,7 +2677,7 @@ namespace acmxvk::timeline {
                 if (code || rgb.size() != 640 * 360 * 3)
                     monitor->setText(errors.isEmpty() ? "Could not decode frame." : errors.right(300));
                 else
-                    display(QImage(reinterpret_cast<const uchar *>(rgb.constData()), 640, 360, 640 * 3, QImage::Format_RGB888));
+                    display(QImage(reinterpret_cast<const uchar *>(rgb.constData()), 640, 360, 640 * 3, QImage::Format_RGB888).copy());
             });
             console->append(tool_command(tools.ffmpeg, args));
             proc->start(tools.ffmpeg, args);
@@ -2536,7 +2750,7 @@ namespace acmxvk::timeline {
             previews.begin(job, tools);
             autoplay = manual;
             tracks->update();
-            start_job(job, previews.active.file, true);
+            start_job({job, tools, previews.active.file}, true);
         }
 
         void Editor::preview_finished(const QString &error) {
@@ -2549,7 +2763,7 @@ namespace acmxvk::timeline {
             if (pending_export) {
                 auto request = std::move(*pending_export);
                 pending_export.reset();
-                start_job(request.job, request.destination, false, request.region);
+                start_job(std::move(request), false);
                 return;
             }
             if (pending_preview) {
@@ -2573,23 +2787,24 @@ namespace acmxvk::timeline {
                 play_cached();
         }
 
-        void Editor::export_project(bool region) {
+        void Editor::export_project(bool region, bool enqueue) {
             if (exporting || project.clips.isEmpty()) {
                 status->setText("Add a video or image before rendering.");
                 return;
             }
             stop_monitor();
+            QWidget *owner = enqueue ? static_cast<QWidget *>(queue_window) : this;
             if (!QFileInfo(tools.ffmpeg).isExecutable()) {
                 console->append("FFmpeg executable unavailable: " + tools.ffmpeg);
-                QMessageBox::warning(this, "FFmpeg required", "Choose the FFmpeg executable using FFmpeg path in the media bin.");
+                QMessageBox::warning(owner, "FFmpeg required", "Choose the FFmpeg executable using FFmpeg path in the media bin.");
                 return;
             }
             const auto &out = project.output;
-            Export request{project, {}, {}};
+            RenderRequest request{project, tools, {}, {}, filename.isEmpty() ? QString("Untitled") : basename(filename)};
             QString suggested;
             if (region) {
                 TimelineMark range{{}, tracks->range_first, tracks->range_end};
-                if (!choose_render_region(this, project, state.frame, range))
+                if (!choose_render_region(owner, project, state.frame, range))
                     return;
                 const int count = range.end - range.first;
                 request.job = project.range(range.first, count);
@@ -2599,15 +2814,35 @@ namespace acmxvk::timeline {
             }
             const QString title = region ? "Render region to a new " : "Render timeline to a new ";
             auto &destination = request.destination;
-            destination = QFileDialog::getSaveFileName(this, title + out.container.toUpper(), suggested, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
+            destination = QFileDialog::getSaveFileName(owner, title + out.container.toUpper(), suggested, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
             if (destination.isEmpty())
                 return;
             if (!destination.endsWith("." + out.container, Qt::CaseInsensitive))
                 destination += "." + out.container;
+            const auto issue = enqueue ? queue.add(request) : queue.check_destination(destination);
+            if (!issue.isEmpty()) {
+                QMessageBox::warning(owner, "Render destination", issue);
+                return;
+            }
+            if (enqueue) {
+                queue_window->refresh(queue.entries().size() - 1);
+                status->setText("Queued  /  " + destination);
+                return;
+            }
+            begin_export(std::move(request));
+        }
+
+        void Editor::begin_export(RenderRequest request) {
+            stop_monitor();
             exporting = true;
+            keys->exporting = true;
+            queue_window->set_exporting(true);
             workspace->setEnabled(false);
+            panels->set_locked(true);
             setAcceptDrops(false);
             show_log();
+            if (queue.running() && queue_window->isVisible())
+                queue_window->raise();
             // Let the preview release the GPU and its scratch files first.
             if (previews.busy()) {
                 pending_export = std::move(request);
@@ -2616,11 +2851,15 @@ namespace acmxvk::timeline {
                 status->setText("Stopping preview before export...");
                 return;
             }
-            start_job(request.job, destination, false, request.region);
+            start_job(std::move(request), false);
         }
 
-        void Editor::start_job(const Project &job, const QString &destination, bool preview, const QString &region) {
+        void Editor::start_job(RenderRequest request, bool preview) {
+            const auto &destination = request.destination;
+            const auto &region = request.region;
             cancelled = false;
+            if (queue.running())
+                queue_window->job_started();
             status->setText(preview ? "Preparing background preview..." : "Checking media...");
             console->append("\n[" + QTime::currentTime().toString("HH:mm:ss") + "] " + (preview ? "Preview" : "Render") + "  /  " + destination);
             if (!region.isEmpty())
@@ -2640,9 +2879,34 @@ namespace acmxvk::timeline {
                     preview_finished(result);
                     return;
                 }
+                const bool batch = queue.running();
+                if (batch) {
+                    const auto message = result.isEmpty() ? QString("Rendered") : cancelled ? QString("Cancelled") : result.section('\n', 0, 0);
+                    console->append(message + "  /  " + destination);
+                    if (queue_window->job_finished(result, cancelled)) {
+                        start_job(queue.entries().at(queue.current()).request, false);
+                        return;
+                    }
+                }
                 exporting = false;
+                keys->exporting = false;
+                queue_window->set_exporting(false);
                 workspace->setEnabled(true);
+                panels->set_locked(false);
                 setAcceptDrops(true);
+                if (batch) {
+                    const QString title = queue.waiting() ? "Render queue stopped" : "Render queue finished";
+                    const auto summary = queue_window->summary();
+                    console->append(title + "  /  " + summary);
+                    status->setText(summary);
+                    queue_window->show();
+                    queue_window->raise();
+                    QMessageBox box(queue.failed ? QMessageBox::Warning : QMessageBox::Information, title, summary, QMessageBox::Ok, queue_window);
+                    if (queue.failed || queue.cancelled)
+                        box.setInformativeText("Select a failed or cancelled job in the queue to review it or retry.");
+                    box.exec();
+                    return;
+                }
                 if (!result.isEmpty()) {
                     status->setText(cancelled ? "Render cancelled" : "Render failed");
                     // The process output has already streamed to the console.
@@ -2666,7 +2930,7 @@ namespace acmxvk::timeline {
                         QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(destination).absolutePath()));
                 }
             });
-            worker = QtConcurrent::run([this, job, config = tools, destination] {
+            worker = QtConcurrent::run([this, request = std::move(request)] {
                 const auto report = [this](int step, int total, const QString &label) {
                     QMetaObject::invokeMethod(
                         this,
@@ -2676,11 +2940,13 @@ namespace acmxvk::timeline {
                                     status->setText(exporting ? label : "Preview  /  " + label);
                                 progress->setMaximum(total);
                                 progress->setValue(step);
+                                if (queue.running())
+                                    queue_window->report(step, total, label);
                             }
                         },
                         Qt::QueuedConnection);
                 };
-                return acmxvk::timeline::render(job, config, destination, cancelled, report, [this](const QString &text) { QMetaObject::invokeMethod(this, [this, text] { console->append(text); }, Qt::QueuedConnection); });
+                return acmxvk::timeline::render(request.job, request.tools, request.destination, cancelled, report, [this](const QString &text) { QMetaObject::invokeMethod(this, [this, text] { console->append(text); }, Qt::QueuedConnection); });
             });
             watch->setFuture(worker);
         }
@@ -2922,13 +3188,37 @@ namespace acmxvk::timeline {
                 cancel->click();
                 return;
             }
+            if (queue.waiting() && QMessageBox::question(this, "Render queue",
+                    QString("Closing the editor discards %1 waiting render job(s). Close anyway?").arg(queue.waiting()),
+                    QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
+                return;
             if (confirm()) {
+                panels->save_session();
                 clear_draft();
                 QDialog::reject();
             }
         }
 
         bool Editor::eventFilter(QObject *watched, QEvent *event) {
+            if (watched == scroll->viewport() && event->type() == QEvent::Wheel && !exporting) {
+                auto *wheel = static_cast<QWheelEvent *>(event);
+                const int delta = wheel->angleDelta().y();
+                if (wheel->modifiers() == Qt::ControlModifier && delta) {
+                    auto *bar = scroll->horizontalScrollBar();
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+                    const double x = wheel->position().x();
+#else
+                    const double x = wheel->pos().x();
+#endif
+                    const double frame = (x + bar->value()) / tracks->scale;
+                    zoom->setValue(qRound(zoom->value() * std::pow(1.25, qBound(-8.0, delta / 120.0, 8.0))));
+                    bar->setValue(qRound(frame * tracks->scale - x));
+                    wheel->accept();
+                    return true;
+                }
+            }
+            if (watched == monitor && event->type() == QEvent::Resize && monitor->text().isEmpty() && !monitor_frame.isNull())
+                monitor->setPixmap(QPixmap::fromImage(monitor_frame.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
             if (watched == scroll->viewport() && event->type() == QEvent::Resize)
                 tracks->fit(scroll->viewport()->width(), zoom->value());
             return QDialog::eventFilter(watched, event);
