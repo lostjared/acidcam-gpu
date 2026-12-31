@@ -259,6 +259,18 @@ namespace acmxvk::timeline {
                     const auto &r = project.reactivity;
                     const bool muted = c.mute || !project.source_gain || project.output.audio == "none";
                     const int clip_start = start - c.frames();
+                    if (!c.animation.curves.isEmpty()) {
+                        p.save();
+                        p.setBrush(QColor("#ffd576"));
+                        p.setPen(Qt::NoPen);
+                        for (const auto &curve : c.animation.curves) {
+                            for (auto point = curve.cbegin(); point != curve.cend(); ++point) {
+                                const int px = qRound((clip_start + point.key()) * scale);
+                                p.drawPolygon(QPolygon({{px, 120}, {px + 4, 124}, {px, 128}, {px - 4, 124}}));
+                            }
+                        }
+                        p.restore();
+                    }
                     const auto track = soundtrack(project, c, clip_start);
                     const bool audible = !track.path.isEmpty();
                     const auto *entry = waveforms.find(track.path);
@@ -453,6 +465,7 @@ namespace acmxvk::timeline {
             QPushButton *clear_dream = nullptr;
             QCheckBox *mute = new QCheckBox("Mute clip");
             QCheckBox *history = new QCheckBox("Texture history");
+            QPushButton *keyframes = nullptr;
             QSpinBox *in = new QSpinBox;
             QSpinBox *out = new QSpinBox;
             QGroupBox *inspector = new QGroupBox("Clip");
@@ -710,6 +723,12 @@ namespace acmxvk::timeline {
             auto *flags = row(right);
             flags->addWidget(mute);
             flags->addWidget(history);
+            keyframes = button(flags, "Keyframes...", [this] {
+                stop_monitor();
+                Keyframes edited;
+                if (edit_keyframes(this, project, tracks->selected, state.frame, edited))
+                    alter([&](Clip &c) { c.animation = edited; });
+            });
             auto *tabs = new QTabWidget;
             auto *fx = new QWidget;
             fx->setObjectName("effectsPage");
@@ -875,6 +894,7 @@ namespace acmxvk::timeline {
                     c.model = copied.model;
                     c.gpu = copied.gpu;
                     c.dream = copied.dream;
+                    c.animation = copied.animation.retime(double(c.frames() - 1) / std::max(1, copied.frames() - 1), c.frames());
                     c.history = copied.history;
                 });
             });
@@ -993,6 +1013,7 @@ namespace acmxvk::timeline {
                     }
                     state.frame = project.start(i);
                     alter([&](Clip &c) {
+                        c.animation = c.animation.slice(in->value() - c.in, out->value() - in->value());
                         c.in = in->value();
                         c.out = out->value();
                     });
@@ -1178,6 +1199,8 @@ namespace acmxvk::timeline {
             updating = true;
             const int i = tracks->selected;
             inspector->setEnabled(i >= 0);
+            const int count = i >= 0 ? project.clips[i].animation.count() : 0;
+            keyframes->setText(count ? QString("Keyframes (%1)...").arg(count) : "Keyframes...");
             chain->clear();
             if (i >= 0) {
                 const Clip &c = project.clips[i];

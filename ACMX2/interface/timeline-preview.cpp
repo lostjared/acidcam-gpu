@@ -77,6 +77,8 @@ namespace acmxvk::timeline {
             }
         }
         auto key = job.json(QDir::currentPath());
+        if (!job.clips.isEmpty())
+            key.insert("shader_start", job.clips.first().initial_time);
         key.insert("offset", job.timeline_offset);
         key.insert("assets", tools.assets);
         key.insert("files", dependencies);

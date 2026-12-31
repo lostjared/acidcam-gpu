@@ -36,6 +36,7 @@
 #include "app/options.hpp"
 #include "app/output_paths.hpp"
 #include "app/playlist.hpp"
+#include "app/timeline_keyframes.hpp"
 #include "app/resource_paths.hpp"
 #include "app/shader_library.hpp"
 #include "app/snapshot_writer.hpp"
@@ -114,6 +115,7 @@ namespace acmxvk {
         static constexpr std::uint32_t COMPATIBILITY_SPECTRUM_BIN_COUNT = 256;
 
         Options options;
+        TimelineKeyframes keyframes;
         SourceKind source_kind = SourceKind::Camera;
         mxvk::VK_Capture capture;
         LatestCameraFrame latest_camera_frame;

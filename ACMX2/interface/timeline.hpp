@@ -2,6 +2,7 @@
 
 #include "deep-dream-configuration.hpp"
 #include <QJsonObject>
+#include <QMap>
 #include <QSize>
 #include <QStringList>
 #include <QVector>
@@ -17,6 +18,19 @@ namespace acmxvk::timeline {
         QSize size;
     };
 
+    // Key times are zero-based frames relative to the clip's in point.
+    using Curve = QMap<int, double>;
+    double sample(const Curve &curve, int frame);
+    struct Keyframes {
+        QMap<QString, Curve> curves;
+        int count() const;
+        QJsonObject json() const;
+        bool read(const QJsonObject &data, int frames);
+        Keyframes slice(int first, int frames) const;
+        Keyframes retime(double factor, int frames) const;
+        double elapsed(int frame, double speed, int fps) const;
+    };
+
     // In and out are project-frame boundaries. Out is excluded.
     struct Clip {
         int source = 0;
@@ -29,6 +43,8 @@ namespace acmxvk::timeline {
         bool history = false;
         bool mute = false;
         DeepDreamConfiguration dream;
+        Keyframes animation;
+        double initial_time = 0; // Shader clock at the start of a preview cut.
         int frames() const { return out - in; }
         bool processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
     };

@@ -83,6 +83,7 @@ namespace acmxvk {
         input::validate_string(options.fragment_shader, input::StringKind::Path, "--fragment", true);
         input::validate_string(options.compute_shader, input::StringKind::Path, "--compute", true);
         input::validate_string(options.shader_file, input::StringKind::Path, "--shader-file", true);
+        input::validate_string(options.timeline_keyframes, input::StringKind::Path, "--timeline-keyframes", true);
         input::validate_string(options.model_file, input::StringKind::Path, "--model", true);
         input::validate_string(options.stable_diffusion_model, input::StringKind::Path, "--sd-model", true);
         input::validate_string(options.stable_diffusion_upscale_model, input::StringKind::Path, "--upscale-model", true);
@@ -908,6 +909,10 @@ namespace acmxvk {
                 option_handled = true;
                 options.shader_file = optionValue(index, argc, argv, option);
             }
+            if (option == "--timeline-keyframes") {
+                option_handled = true;
+                options.timeline_keyframes = optionValue(index, argc, argv, option);
+            }
             if (option == "--uniform") {
                 option_handled = true;
                 options.custom_uniform_overrides.push_back(optionValue(index, argc, argv, option));
@@ -1411,6 +1416,8 @@ namespace acmxvk {
 
         validateOptionStrings(options);
         applyResourceDefaults(options);
+        if (!options.timeline_keyframes.empty() && (!options.headless || options.input_file.empty() || !options.constant_frame_rate || options.use_source_fps))
+            throw std::runtime_error("--timeline-keyframes requires headless constant-frame-rate video input without --use-source-fps");
 
         if (!options.input_file.empty() && !options.graphic_file.empty()) {
             throw std::runtime_error("--input and --graphic cannot be used together");
@@ -1749,7 +1756,8 @@ namespace acmxvk {
                << "      --compute <file.spv>    Use one SPIR-V compute shader\n"
                << "  -H, --shader-index <index>  Initial library shader index\n"
                << "      --shader-file <name>    Initial library shader filename\n"
-               << "      --uniform <name=value>  Override a library.json custom float\n\n"
+               << "      --uniform <name=value>  Override a library.json custom float\n"
+               << "      --timeline-keyframes <file>  Apply per-frame parameters from a timeline render job\n\n"
                << "      --photosensitivity-mitigation  Append built-in final mitigation compute pass\n"
                << "      --photosensitivity-mitigation-strength <0..1>  Strength (default 0.45)\n\n"
                << "3D model:\n"

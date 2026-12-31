@@ -14,6 +14,52 @@
 
 using namespace acmxvk::timeline;
 
+static bool test_keyframes() {
+    Project p;
+    p.media.append(Media{"movie.mkv", 10, true});
+    Clip c{0, 30, 120};
+    c.shaders << "custom_uniform.frag.spv";
+    auto &keys = c.animation;
+    keys.curves["strength"] = {{10, 0}, {50, 1}};
+    keys.curves["speed"] = {{0, -1}, {20, 1}, {60, 0}};
+    keys.curves["sensitivity"] = {{10, 0.1}, {20, 5}};
+    keys.curves["dream_strength"] = {{15, 0.001}};
+    keys.curves["uniform.square_size"] = {{0, 10}, {60, 100}};
+    p.clips.append(c);
+    Keyframes copy;
+    if (p.json(".")["version"].toInt() != 6 || !copy.read(keys.json(), c.frames()) || copy.curves != keys.curves)
+        return false;
+    const auto &strength = keys.curves["strength"];
+    if (sample(strength, 0) != 0 || sample(strength, 30) != 0.5 || sample(strength, 89) != 1)
+        return false;
+    auto part = p.range(30, 10);
+    const auto &cut = part.clips.first().animation.curves;
+    if (cut.value("strength") != Curve{{0, 0.5}, {9, 0.725}} || sample(cut.value("uniform.square_size"), 4) != 61)
+        return false;
+    double elapsed = 0;
+    for (int i = 1; i <= 30; ++i)
+        elapsed += sample(keys.curves["speed"], i) / p.fps;
+    if (qAbs(part.clips.first().initial_time - elapsed) > 1e-8)
+        return false;
+    PreviewCache cache;
+    cache.begin(preview_job(p, 30), {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    p.clips[0].animation.curves["speed"][0] = 0;
+    if (cache.active.matches(p, {}))
+        return false;
+    if (!p.split(30) || p.clips[0].animation.curves["strength"].last() != 0.475 || p.clips[1].animation.curves["strength"].first() != 0.5)
+        return false;
+    if (!p.change_fps(60) || p.clips[1].animation.curves["strength"].lastKey() != 40)
+        return false;
+    for (const auto &invalid : {Curve{{-1, 0}}, Curve{{90, 1}}, Curve{{10, 1.1}}}) {
+        keys.curves["strength"] = invalid;
+        if (copy.read(keys.json(), c.frames()))
+            return false;
+    }
+    return !copy.read({{"unknown", QJsonArray{QJsonArray{0, 1}}}}, 1) && !copy.read({{"speed", QJsonArray{QJsonArray{0, 1}, QJsonArray{0, 2}}}}, 1);
+}
+
 static bool test_dream() {
     QTemporaryDir temp;
     // A tiny uncompressed source lets the real project loader probe both clips.
@@ -88,7 +134,12 @@ static bool test_dream() {
         return false;
     second.dream.feedback = 0.7;
     second.dnn = "edge";
-    return !reload(edit.json(temp.path()));
+    if (reload(edit.json(temp.path())))
+        return false;
+    second.dnn.clear();
+    second.animation.curves["dream_strength"] = {{0, 0.01}, {2, 0.05}};
+    const auto animated = edit.json(temp.path());
+    return reload(animated) && copy.json(temp.path()) == animated && copy.beat_markers == edit.beat_markers;
 }
 
 static bool test_beats() {
@@ -302,6 +353,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_keyframes())
+        return 39;
     if (!test_dream())
         return 38;
     if (!test_beats())
@@ -485,6 +538,9 @@ int main(int argc, char **argv) {
         edit.clips[2].shaders = QStringList{"audio_spectrum.frag.spv"};
         if (edit.output.container == "mkv") {
             edit.beat_markers = {0, 15, 44};
+            edit.clips[1].animation.curves["strength"] = {{0, 0}, {14, 1}};
+            edit.clips[1].animation.curves["speed"] = {{0, 1}, {14, 0}};
+            edit.clips[1].animation.curves["sensitivity"] = {{0, 0.1}, {14, 2}};
             edit.reactivity.source = "file";
             edit.reactivity.file = edit.media[0].path;
             edit.reactivity.soundtrack = true;
@@ -516,5 +572,7 @@ int main(int argc, char **argv) {
     const int reactive_clips = edit.reactivity.external() ? 2 : edit.reactivity.source == "video" ? 1 : 0;
     if (console.count("offline source-audio synchronization") != reactive_clips)
         return 32;
+    if (edit.output.container == "mkv" && (!console.contains("timeline keyframes enabled") || !console.contains("maskedmerge")))
+        return 40;
     return 0;
 }

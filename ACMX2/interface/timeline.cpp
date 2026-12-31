@@ -101,7 +101,10 @@ namespace acmxvk::timeline {
         if (i < 0 || frame == start(i))
             return false;
         Clip right = clips[i];
-        right.in += frame - start(i);
+        const int left_frames = frame - start(i);
+        right.in += left_frames;
+        right.animation = right.animation.slice(left_frames, right.frames());
+        clips[i].animation = clips[i].animation.slice(0, left_frames);
         clips[i].out = right.in;
         clips.insert(i + 1, right);
         return true;
@@ -118,6 +121,7 @@ namespace acmxvk::timeline {
             c.out = c.out == source_frames(c.source) ? end : std::min(end, qRound(double(c.out) * rate / fps));
             if (c.in >= c.out)
                 return false;
+            c.animation = c.animation.retime(double(rate) / fps, c.frames());
         }
         const auto convert = [&](int value) { return qRound(double(value) * rate / fps); };
         for (auto &clip : converted.audio_clips) {
@@ -151,10 +155,16 @@ namespace acmxvk::timeline {
         int offset = 0;
         for (Clip c : clips) {
             const int end = offset + c.frames();
-            c.in += std::max(0, first - offset);
+            const int skip = std::max(0, first - offset);
+            c.in += skip;
             c.out -= std::max(0, end - first - count);
-            if (c.in < c.out)
+            if (c.in < c.out) {
+                if (!c.animation.curves.isEmpty()) {
+                    c.initial_time += c.animation.elapsed(skip, processing.speed, fps);
+                    c.animation = c.animation.slice(skip, c.frames());
+                }
                 part.clips.append(c);
+            }
             offset = end;
         }
         part.audio_clips.clear();
@@ -243,31 +253,33 @@ namespace acmxvk::timeline {
         QJsonArray files, edits;
         for (const Media &m : media)
             files.append(relative(m.path));
-        bool has_dream = false;
+        int version = !beat_markers.isEmpty() ? 4 : (has_mix() || reactivity.lane() ? 3 : 2);
         for (const Clip &c : clips) {
             QJsonObject edit{{"source", c.source}, {"in", c.in}, {"out", c.out}, {"shaders", QJsonArray::fromStringList(c.shaders)}, {"dnn", c.dnn}, {"model", relative(c.model)}, {"gpu", c.gpu}, {"history", c.history}, {"mute", c.mute}};
             if (c.dream.enabled || !c.dream.model_file.isEmpty()) {
                 edit["dream"] = dream_json(c.dream, base);
-                has_dream = true;
+                version = std::max(5, version);
+            }
+            if (!c.animation.curves.isEmpty()) {
+                edit["keyframes"] = c.animation.json();
+                version = 6;
             }
             edits.append(edit);
         }
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
-        QJsonObject object{{"format", "acmxvk-timeline"}, {"version", 2}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
-        if (has_mix() || r.lane() || !beat_markers.isEmpty() || has_dream) {
+        QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
+        if (version >= 3) {
             QJsonArray tracks;
             for (const auto &c : audio_clips)
                 tracks.append(QJsonObject{{"file", relative(c.path)}, {"lane", c.lane}, {"start", c.start}, {"in", c.in}, {"out", c.out}, {"gain", c.gain}, {"fade_in", c.fade_in}, {"fade_out", c.fade_out}, {"mute", c.mute}});
-            object["version"] = 3;
             object["audio_clips"] = tracks;
             object["source_gain"] = source_gain;
         }
-        if (!beat_markers.isEmpty() || has_dream) {
+        if (version >= 4) {
             QJsonArray frames;
             for (int marker : beat_markers)
                 frames.append(marker);
-            object["version"] = has_dream ? 5 : 4;
             object["beat_markers"] = frames;
             object["peak_markers"] = peak_markers;
         }
@@ -280,8 +292,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 5 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 5).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 6 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 6).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -374,6 +386,8 @@ namespace acmxvk::timeline {
             c.mute = edit["mute"].toBool();
             if (version >= 5 && edit.contains("dream") && !read_dream(edit["dream"].toObject(), base, c.dream))
                 return QString("Clip %1: invalid Deep Dream settings.").arg(p.clips.size() + 1);
+            if (version >= 6 && edit.contains("keyframes") && (!edit["keyframes"].isObject() || !c.animation.read(edit["keyframes"].toObject(), c.frames())))
+                return QString("Clip %1: invalid keyframe time, value or parameter.").arg(p.clips.size() + 1);
             const QString error = validate_effects(c);
             if (!error.isEmpty())
                 return QString("Clip %1: ").arg(p.clips.size() + 1) + error;
@@ -457,6 +471,8 @@ namespace acmxvk::timeline {
         if (QFileInfo::exists(destination))
             return "Choose a new output filename. The destination already exists.";
         QStringList available;
+        QList<acmx2::CustomUniformDefinition> uniforms;
+        bool loaded_uniforms = false;
         bool any_audio = false;
         const bool mix = project.has_mix();
         for (const auto &c : project.audio_clips) {
@@ -492,6 +508,24 @@ namespace acmxvk::timeline {
                 if (!available.contains(name) || !QFileInfo(QDir(project.library).filePath(name)).isFile())
                     return label + "missing compiled shader " + name;
             }
+            if (!clip.shaders.isEmpty()) {
+                const auto &curves = clip.animation.curves;
+                for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
+                    if (!it.key().startsWith("uniform."))
+                        continue;
+                    QString error;
+                    if (!loaded_uniforms && !acmx2::load_custom_uniforms(project.library, uniforms, error))
+                        return label + error;
+                    loaded_uniforms = true;
+                    const QString name = it.key().mid(8);
+                    const auto def = std::find_if(uniforms.cbegin(), uniforms.cend(), [&](const auto &u) { return u.name == name; });
+                    if (def == uniforms.cend())
+                        return label + "missing animated shader uniform " + name;
+                    for (double value : it.value())
+                        if (value < def->minimum || value > def->maximum)
+                            return label + "keyframe outside the library range for " + name;
+                }
+            }
         }
 
         // Keep every intermediate private and on the output volume for an atomic final rename.
@@ -501,10 +535,15 @@ namespace acmxvk::timeline {
         const QDir work(scratch.path());
         const int warning_frames = settings.warning ? 4 * project.fps : 0;
         const auto needs_engine = [&](int i) { return project.clips[i].processed() || fx.mitigation || (i == 0 && settings.warning); };
+        const auto blend = [&](int i) { return project.clips[i].processed() && project.clips[i].animation.curves.contains("strength"); };
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(work.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+        };
         const bool need_track = (reaction.external() && (any_shaders || (reaction.soundtrack && any_audio && !mix))) || (reaction.lane() && any_shaders);
         int step = 0, total = project.clips.size() * (mix && any_audio ? 2 : 1) + 2 + int(need_track);
         for (int i = 0; i < project.clips.size(); ++i)
-            total += needs_engine(i);
+            total += int(needs_engine(i)) + int(blend(i));
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
             if (cancel)
                 return "Cancelled";
@@ -651,26 +690,76 @@ namespace acmxvk::timeline {
                 args += effect_arguments(c, project.library, tools.assets, fx);
                 if (react)
                     args += reaction.arguments();
+                if (!c.animation.curves.isEmpty()) {
+                    auto curves = c.animation.json();
+                    curves.remove("strength"); // Mixed against the unprocessed cut below.
+                    if (!c.dream.enabled)
+                        curves.remove("dream_strength");
+                    if (!react)
+                        curves.remove("sensitivity");
+                    if (c.shaders.isEmpty()) {
+                        curves.remove("speed");
+                        for (const auto &key : curves.keys())
+                            if (key.startsWith("uniform."))
+                                curves.remove(key);
+                    }
+                    if (!curves.isEmpty() || (!c.shaders.isEmpty() && c.initial_time != 0)) {
+                        const auto file = "keys" + id + ".json";
+                        const QJsonObject data{{"curves", curves}, {"initial_time", c.initial_time}};
+                        if (!write(file, QJsonDocument(data).toJson(QJsonDocument::Compact)))
+                            return label + " / Cannot write keyframes.";
+                        args << "--timeline-keyframes" << file;
+                    }
+                }
                 if (i == 0 && settings.warning)
                     args << "--photosensitivity-warning";
                 error = run(tools.acmxvk, args, "Processing  /  " + label);
                 if (!error.isEmpty())
                     return error;
-                QFile::remove(work.filePath(input));
+                if (!blend(i))
+                    QFile::remove(work.filePath(input));
             }
-            const QString video = use_engine ? output : input;
+            QString video = use_engine ? output : input;
             const auto check = acmx2::media::probe(work.filePath(video), false);
             const double actual = check.json["format"].toObject()["duration"].toString().toDouble();
             if (!check || qRound64(actual * project.fps) != video_frames)
                 return label + " / Unexpected frame duration in " + video + ". " + check.error;
+            if (blend(i)) {
+                // Six bytes describe a constant 2x2 YUV420 mask per frame. Scale
+                // it in FFmpeg so even long curves need no command-line expressions.
+                const auto &curve = c.animation.curves.constFind("strength").value();
+                const int intro = video_frames - c.frames();
+                const int fade = intro ? std::max(2, qRound(project.fps * 0.5)) : 0;
+                QByteArray mask(video_frames * 6, char(255));
+                for (int n = fade; n < c.frames(); ++n) {
+                    if (cancel)
+                        return "Cancelled";
+                    std::fill_n(mask.data() + (n + intro) * 6, 6, char(qRound(255 * sample(curve, n))));
+                }
+                const QString matte = "strength" + id + ".yuv";
+                if (!write(matte, mask))
+                    return label + " / Cannot write effect strength mask.";
+                video = "blend" + id + ".mkv";
+                const QString pad = intro ? QString("tpad=start=%1:start_mode=clone,").arg(intro) : QString();
+                // Match integer frame timestamps on all inputs. Matroska's
+                // millisecond time base otherwise selects the preceding mask.
+                const QString filter = QString("[0:v]%1format=yuv420p,settb=1/%2,setpts=N[base];"
+                                               "[1:v]format=yuv420p,settb=1/%2,setpts=N[fx];"
+                                               "[2:v]scale=%3:%4:flags=neighbor,format=yuv420p,settb=1/%2,setpts=N[mask];"
+                                               "[base][fx][mask]maskedmerge[out]").arg(pad, fps).arg(project.size.width()).arg(project.size.height());
+                auto args = ffmpeg_options;
+                args << "-i" << input << "-i" << output << "-f" << "rawvideo" << "-pix_fmt" << "yuv420p" << "-s" << "2x2" << "-framerate" << fps << "-i" << matte
+                     << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << video;
+                error = run(tools.ffmpeg, args, "Blending effect strength  /  " + label);
+                if (!error.isEmpty())
+                    return error;
+                QFile::remove(work.filePath(input));
+                QFile::remove(work.filePath(output));
+            }
             videos += "file " + video.toLatin1() + "\nduration " + seconds(video_frames, project.fps).toLatin1() + "\n";
             if (any_audio)
                 audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.frames(), project.fps).toLatin1() + "\n";
         }
-        const auto write = [&](const QString &name, const QByteArray &bytes) {
-            QFile file(work.filePath(name));
-            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
-        };
         if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)))
             return "Could not write the temporary edit lists. Check available disk space.";
         QStringList encode = ffmpeg_options;

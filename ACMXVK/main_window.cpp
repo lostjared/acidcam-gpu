@@ -189,6 +189,10 @@ namespace acmxvk {
         }
         loadShaders();
         loadShaderPasses();
+        if (!this->options.timeline_keyframes.empty()) {
+            keyframes.load(this->options.timeline_keyframes, custom_uniforms, !this->options.dream_model.empty());
+            std::cout << "acmxvk: timeline keyframes enabled for " << keyframes.uniforms.size() << " custom uniform(s)\n";
+        }
         initialize_interface_control();
         configureMidiMappings();
         openMidi();
@@ -5118,6 +5122,9 @@ namespace acmxvk {
     }
 
     [[nodiscard]] bool MainWindow::readTrackedInputFrame() {
+        // Dream processes the pixels before the decoded-frame counter advances.
+        if (!keyframes.dream_strength.keys.empty())
+            options.dream_strength = keyframes.dream_strength.value(video_source_frame_count);
         if (!readInputFrame()) {
             return false;
         }
@@ -5790,6 +5797,21 @@ namespace acmxvk {
 
         double video_timeline = 0.0;
         const bool video_timeline_available = currentVideoTimeline(video_timeline);
+        if (video_timeline_available && !options.timeline_keyframes.empty()) {
+            const auto frame = video_source_frame_count - 1U;
+            if (!keyframes.speed.keys.empty())
+                options.time_speed = keyframes.speed.value(frame);
+            if (!frame && !audio_time_active)
+                shader_time = keyframes.initial_time;
+#ifdef AUDIO_ENABLED
+            if (audio_engine && !keyframes.sensitivity.keys.empty())
+                audio_engine->set_sensitivity(static_cast<float>(keyframes.sensitivity.value(frame)));
+#endif
+            for (const auto &[index, curve] : keyframes.uniforms)
+                custom_uniform_values.at(index) = static_cast<float>(curve.value(frame));
+            if (!keyframes.uniforms.empty())
+                uploadCustomUniforms();
+        }
         float delta = wall_delta;
         if (video_timeline_available) {
             if (!video_shader_clock_logged) {
