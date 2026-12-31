@@ -1148,12 +1148,7 @@ bool Writer::initHardwareEncoding(const AVCodec *codec, AVPixelFormat requested_
 #endif
     return true;
 }
-bool Writer::openInternal(const std::string &filename,
-                          int w,
-                          int h,
-                          float fps,
-                          const EncodeOptions &opts,
-                          bool ts_mode) {
+bool Writer::openInternal(const std::string &filename, int w, int h, float fps, const EncodeOptions &opts, bool ts_mode) {
     avformat_network_init();
     av_log_set_level(AV_LOG_ERROR);
     opened = false;
@@ -1164,45 +1159,45 @@ bool Writer::openInternal(const std::string &filename,
     bytes_written.store(0, std::memory_order_relaxed);
     block_when_full.store(opts.block_when_full, std::memory_order_relaxed);
 
-    while(!encode_queue.empty()) {
+    while (!encode_queue.empty()) {
         releaseFrame(encode_queue.front());
         encode_queue.pop();
     }
 
     std::vector<FfmpegOption> extra_options;
 
-    if(!opts.ffmpeg_options.empty() && !parse_ffmpeg_options(opts.ffmpeg_options, extra_options)) {
+    if (!opts.ffmpeg_options.empty() && !parse_ffmpeg_options(opts.ffmpeg_options, extra_options)) {
         return false;
     }
 
     const std::string *codec_override = find_ffmpeg_option(extra_options, "c");
 
-    if(!codec_override) {
+    if (!codec_override) {
         codec_override = find_ffmpeg_option(extra_options, "codec");
     }
 
-    if(!codec_override) {
+    if (!codec_override) {
         codec_override = find_ffmpeg_option(extra_options, "vcodec");
     }
 
     const std::string *pixel_format_option = find_ffmpeg_option(extra_options, "pix_fmt");
 
-    if(!pixel_format_option) {
+    if (!pixel_format_option) {
         pixel_format_option = find_ffmpeg_option(extra_options, "pixel_format");
     }
 
     AVPixelFormat requested_pixel_format = AV_PIX_FMT_NONE;
 
-    if(pixel_format_option) {
+    if (pixel_format_option) {
         requested_pixel_format = av_get_pix_fmt(pixel_format_option->c_str());
 
-        if(requested_pixel_format == AV_PIX_FMT_NONE) {
+        if (requested_pixel_format == AV_PIX_FMT_NONE) {
             std::cerr << "MXWrite: unknown pixel format '" << *pixel_format_option << "'.\n";
             return false;
         }
     }
 
-    if(avformat_alloc_output_context2(&format_ctx, nullptr, nullptr, filename.c_str()) < 0) {
+    if (avformat_alloc_output_context2(&format_ctx, nullptr, nullptr, filename.c_str()) < 0) {
         std::cerr << "Could not allocate output context.\n";
         return false;
     }
@@ -1438,85 +1433,54 @@ bool Writer::openInternal(const std::string &filename,
         recordingStart = std::chrono::steady_clock::now();
         startEncoderThread();
 
-        std::cout
-            << "MXWrite: HDR output active (" << hdr_codec->name << " Main10, BT.2020, "
-            << (codec_ctx->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG" : "PQ")
-            << ")\n";
+        std::cout << "MXWrite: HDR output active (" << hdr_codec->name << " Main10, BT.2020, " << (codec_ctx->color_trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG" : "PQ") << ")\n";
 
         return true;
     }
 
     const bool is_high_res = (width > 3840 || height > 2160);
 
-    std::string codec_pref =
-        lowercase_ascii(codec_override ? *codec_override : opts.codec);
+    std::string codec_pref = lowercase_ascii(codec_override ? *codec_override : opts.codec);
 
-    if(codec_pref.empty()) {
+    if (codec_pref.empty()) {
         codec_pref = "auto";
     }
 
-    const bool explicit_hevc_nvenc =
-        codec_pref == "hevc_nvenc" ||
-        codec_pref == "h265_nvenc";
+    const bool explicit_hevc_nvenc = codec_pref == "hevc_nvenc" || codec_pref == "h265_nvenc";
 
-    const bool explicit_h264_nvenc =
-        codec_pref == "h264_nvenc";
+    const bool explicit_h264_nvenc = codec_pref == "h264_nvenc";
 
-    const bool explicit_hevc_software =
-        codec_pref == "hevc" ||
-        codec_pref == "h265" ||
-        codec_pref == "libx265";
+    const bool explicit_hevc_software = codec_pref == "hevc" || codec_pref == "h265" || codec_pref == "libx265";
 
-    const bool explicit_h264_software =
-        codec_pref == "h264" ||
-        codec_pref == "libx264";
+    const bool explicit_h264_software = codec_pref == "h264" || codec_pref == "libx264";
 
-    const bool use_hevc_codec =
-        explicit_hevc_nvenc ||
-        explicit_hevc_software ||
-        (!explicit_h264_nvenc &&
-         !explicit_h264_software &&
-         is_high_res);
+    const bool use_hevc_codec = explicit_hevc_nvenc || explicit_hevc_software || (!explicit_h264_nvenc && !explicit_h264_software && is_high_res);
 
-    std::string hw_codec_name =
-        use_hevc_codec ? "hevc_nvenc" : "h264_nvenc";
+    std::string hw_codec_name = use_hevc_codec ? "hevc_nvenc" : "h264_nvenc";
 
-    AVCodecID sw_codec_id =
-        use_hevc_codec ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
+    AVCodecID sw_codec_id = use_hevc_codec ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
 
     const AVCodec *codec = nullptr;
     bool wants_hw = false;
 
-    if(codec_pref == "software" ||
-       codec_pref == "x264" ||
-       codec_pref == "cpu" ||
-       explicit_hevc_software ||
-       explicit_h264_software) {
+    if (codec_pref == "software" || codec_pref == "x264" || codec_pref == "cpu" || explicit_hevc_software || explicit_h264_software) {
 
-        if(codec_pref == "libx264" || codec_pref == "libx265") {
+        if (codec_pref == "libx264" || codec_pref == "libx265") {
             codec = avcodec_find_encoder_by_name(codec_pref.c_str());
         } else {
             codec = avcodec_find_encoder(sw_codec_id);
         }
 
         wants_hw = false;
-    } else if(codec_pref == "auto" ||
-              codec_pref == "nvenc" ||
-              explicit_hevc_nvenc ||
-              explicit_h264_nvenc) {
+    } else if (codec_pref == "auto" || codec_pref == "nvenc" || explicit_hevc_nvenc || explicit_h264_nvenc) {
 
         codec = avcodec_find_encoder_by_name(hw_codec_name.c_str());
         wants_hw = codec != nullptr;
 
-        if(!codec) {
-            if(codec_pref == "nvenc" ||
-               explicit_hevc_nvenc ||
-               explicit_h264_nvenc) {
+        if (!codec) {
+            if (codec_pref == "nvenc" || explicit_hevc_nvenc || explicit_h264_nvenc) {
 
-                std::cerr
-                    << "MXWrite: NVENC requested but "
-                    << hw_codec_name
-                    << " not available; falling back to software.\n";
+                std::cerr << "MXWrite: NVENC requested but " << hw_codec_name << " not available; falling back to software.\n";
             }
 
             codec = avcodec_find_encoder(sw_codec_id);
@@ -1525,33 +1489,29 @@ bool Writer::openInternal(const std::string &filename,
         codec = avcodec_find_encoder_by_name(codec_pref.c_str());
         wants_hw = codec && codec_pref.ends_with("_nvenc");
 
-        if(wants_hw) {
+        if (wants_hw) {
             hw_codec_name = codec_pref;
             sw_codec_id = codec->id;
         }
     }
 
-    if(!codec) {
-        std::cerr
-            << "MXWrite: could not find requested video encoder '"
-            << codec_pref
-            << "'. Use acmx2 --list-encoders to see this FFmpeg build.\n";
+    if (!codec) {
+        std::cerr << "MXWrite: could not find requested video encoder '" << codec_pref << "'. Use acmx2 --list-encoders to see this FFmpeg build.\n";
 
         avformat_free_context(format_ctx);
         format_ctx = nullptr;
         return false;
     }
 
-    std::string preset =
-        opts.preset.empty() ? std::string("medium") : opts.preset;
+    std::string preset = opts.preset.empty() ? std::string("medium") : opts.preset;
 
     int crf_val = opts.crf;
 
-    if(crf_val < 0) {
+    if (crf_val < 0) {
         crf_val = 0;
     }
 
-    if(crf_val > 51) {
+    if (crf_val > 51) {
         crf_val = 51;
     }
 
@@ -1559,7 +1519,7 @@ bool Writer::openInternal(const std::string &filename,
 
     stream = avformat_new_stream(format_ctx, codec);
 
-    if(!stream) {
+    if (!stream) {
         std::cerr << "Could not create new stream.\n";
         avformat_free_context(format_ctx);
         format_ctx = nullptr;
@@ -1573,7 +1533,7 @@ bool Writer::openInternal(const std::string &filename,
 
     codec_ctx = avcodec_alloc_context3(codec);
 
-    if(!codec_ctx) {
+    if (!codec_ctx) {
         std::cerr << "Could not allocate codec context.\n";
         avformat_free_context(format_ctx);
         format_ctx = nullptr;
@@ -1587,48 +1547,25 @@ bool Writer::openInternal(const std::string &filename,
 
     AVPixelFormat software_pixel_format = AV_PIX_FMT_NONE;
 
-    if(wants_hw) {
-        const AVCodec *software_codec =
-            avcodec_find_encoder(sw_codec_id);
+    if (wants_hw) {
+        const AVCodec *software_codec = avcodec_find_encoder(sw_codec_id);
 
-        if(software_codec) {
-            software_pixel_format =
-                choose_software_pixel_format(
-                    software_codec,
-                    requested_pixel_format
-                );
+        if (software_codec) {
+            software_pixel_format = choose_software_pixel_format(software_codec, requested_pixel_format);
         }
     } else {
-        software_pixel_format =
-            choose_software_pixel_format(
-                codec,
-                requested_pixel_format
-            );
+        software_pixel_format = choose_software_pixel_format(codec, requested_pixel_format);
     }
 
-    const bool requires_hardware_frames =
-        !wants_hw &&
-        software_pixel_format == AV_PIX_FMT_NONE &&
-        codec_uses_hardware(codec);
+    const bool requires_hardware_frames = !wants_hw && software_pixel_format == AV_PIX_FMT_NONE && codec_uses_hardware(codec);
 
-    if(!wants_hw &&
-       software_pixel_format == AV_PIX_FMT_NONE &&
-       !requires_hardware_frames) {
+    if (!wants_hw && software_pixel_format == AV_PIX_FMT_NONE && !requires_hardware_frames) {
 
-        const char *requested_name =
-            requested_pixel_format == AV_PIX_FMT_NONE
-                ? "an automatic system-memory format"
-                : av_get_pix_fmt_name(requested_pixel_format);
+        const char *requested_name = requested_pixel_format == AV_PIX_FMT_NONE ? "an automatic system-memory format" : av_get_pix_fmt_name(requested_pixel_format);
 
-        std::cerr
-            << "MXWrite: encoder '"
-            << codec->name
-            << "' does not accept "
-            << (requested_name
-                    ? requested_name
-                    : "the requested pixel format")
-            << " that MXWrite can convert from RGBA. Choose a supported -pix_fmt; "
-               "hardware-frame-only encoders require a device-specific upload path.\n";
+        std::cerr << "MXWrite: encoder '" << codec->name << "' does not accept " << (requested_name ? requested_name : "the requested pixel format")
+                  << " that MXWrite can convert from RGBA. Choose a supported -pix_fmt; "
+                     "hardware-frame-only encoders require a device-specific upload path.\n";
 
         avcodec_free_context(&codec_ctx);
         avformat_free_context(format_ctx);
@@ -1636,60 +1573,41 @@ bool Writer::openInternal(const std::string &filename,
         return false;
     }
 
-    codec_ctx->pix_fmt =
-        wants_hw ? AV_PIX_FMT_CUDA : software_pixel_format;
+    codec_ctx->pix_fmt = wants_hw ? AV_PIX_FMT_CUDA : software_pixel_format;
 
     codec_ctx->gop_size = 30;
     codec_ctx->max_b_frames = 0;
-    codec_ctx->thread_count =
-        std::max(1u, std::thread::hardware_concurrency());
+    codec_ctx->thread_count = std::max(1u, std::thread::hardware_concurrency());
 
-    if(ts_mode || opts.realtime) {
+    if (ts_mode || opts.realtime) {
         codec_ctx->thread_type = FF_THREAD_SLICE;
         codec_ctx->slices = 4;
     } else {
-        codec_ctx->thread_type =
-            FF_THREAD_FRAME | FF_THREAD_SLICE;
+        codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     }
 
     codec_ctx->delay = 0;
-    codec_ctx->bit_rate =
-        std::max<std::int64_t>(0, opts.bit_rate);
+    codec_ctx->bit_rate = std::max<std::int64_t>(0, opts.bit_rate);
 
-    if(ts_mode || opts.realtime) {
+    if (ts_mode || opts.realtime) {
         codec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
     }
 
     bool extra_options_applied = false;
     bool fell_back_from_hardware = false;
 
-    if(requires_hardware_frames) {
-        set_named_encoder_option(
-            codec_ctx->priv_data,
-            "preset",
-            preset
-        );
+    if (requires_hardware_frames) {
+        set_named_encoder_option(codec_ctx->priv_data, "preset", preset);
 
-        if(!opts.tune.empty() && opts.tune != "none") {
-            set_named_encoder_option(
-                codec_ctx->priv_data,
-                "tune",
-                opts.tune
-            );
+        if (!opts.tune.empty() && opts.tune != "none") {
+            set_named_encoder_option(codec_ctx->priv_data, "tune", opts.tune);
         }
 
-        if(opts.bit_rate <= 0) {
-            set_named_encoder_option(
-                codec_ctx->priv_data,
-                "crf",
-                crf_str
-            );
+        if (opts.bit_rate <= 0) {
+            set_named_encoder_option(codec_ctx->priv_data, "crf", crf_str);
         }
 
-        if(!apply_ffmpeg_options(
-               extra_options,
-               codec_ctx,
-               format_ctx)) {
+        if (!apply_ffmpeg_options(extra_options, codec_ctx, format_ctx)) {
 
             avcodec_free_context(&codec_ctx);
             avformat_free_context(format_ctx);
@@ -1699,16 +1617,11 @@ bool Writer::openInternal(const std::string &filename,
 
         extra_options_applied = true;
 
-        if(!initHardwareEncoding(
-               codec,
-               requested_pixel_format,
-               false)) {
+        if (!initHardwareEncoding(codec, requested_pixel_format, false)) {
 
-            std::cerr
-                << "MXWrite: encoder '"
-                << codec->name
-                << "' requires hardware frames, but its FFmpeg hardware device "
-                   "could not be initialized.\n";
+            std::cerr << "MXWrite: encoder '" << codec->name
+                      << "' requires hardware frames, but its FFmpeg hardware device "
+                         "could not be initialized.\n";
 
             av_buffer_unref(&hw_frames_ctx);
             av_buffer_unref(&hw_device_ctx);
@@ -1725,93 +1638,44 @@ bool Writer::openInternal(const std::string &filename,
 
         use_hw_encode = true;
 
-        std::cout
-            << "MXWrite: hardware encoder selected ("
-            << codec->name
-            << ")\n";
+        std::cout << "MXWrite: hardware encoder selected (" << codec->name << ")\n";
     }
 
-    if(wants_hw) {
-        const char *nv_preset =
-            x264_preset_to_nvenc(preset);
+    if (wants_hw) {
+        const char *nv_preset = x264_preset_to_nvenc(preset);
 
-        av_opt_set(
-            codec_ctx->priv_data,
-            "preset",
-            nv_preset,
-            0
-        );
+        av_opt_set(codec_ctx->priv_data, "preset", nv_preset, 0);
 
-        const std::string requested_tune =
-            lowercase_ascii(opts.tune);
+        const std::string requested_tune = lowercase_ascii(opts.tune);
 
-        const std::string nv_tune =
-            opts.realtime
-                ? std::string("ll")
-                : (is_nvenc_tune(requested_tune)
-                       ? requested_tune
-                       : std::string("hq"));
+        const std::string nv_tune = opts.realtime ? std::string("ll") : (is_nvenc_tune(requested_tune) ? requested_tune : std::string("hq"));
 
-        av_opt_set(
-            codec_ctx->priv_data,
-            "tune",
-            nv_tune.c_str(),
-            0
-        );
+        av_opt_set(codec_ctx->priv_data, "tune", nv_tune.c_str(), 0);
 
-        const std::string *custom_tune =
-            find_ffmpeg_option(extra_options, "tune");
+        const std::string *custom_tune = find_ffmpeg_option(extra_options, "tune");
 
-        const bool lossless_tune =
-            nv_tune == "lossless" ||
-            (custom_tune &&
-             lowercase_ascii(*custom_tune) == "lossless");
+        const bool lossless_tune = nv_tune == "lossless" || (custom_tune && lowercase_ascii(*custom_tune) == "lossless");
 
-        if(!lossless_tune) {
-            av_opt_set(
-                codec_ctx->priv_data,
-                "rc",
-                "vbr",
-                0
-            );
+        if (!lossless_tune) {
+            av_opt_set(codec_ctx->priv_data, "rc", "vbr", 0);
 
-            if(opts.bit_rate <= 0) {
-                av_opt_set(
-                    codec_ctx->priv_data,
-                    "cq",
-                    crf_str.c_str(),
-                    0
-                );
+            if (opts.bit_rate <= 0) {
+                av_opt_set(codec_ctx->priv_data, "cq", crf_str.c_str(), 0);
             }
         }
 
-        if(opts.realtime) {
-            av_opt_set(
-                codec_ctx->priv_data,
-                "zerolatency",
-                "1",
-                0
-            );
+        if (opts.realtime) {
+            av_opt_set(codec_ctx->priv_data, "zerolatency", "1", 0);
         }
 
-        if(use_hevc_codec) {
-            av_opt_set(
-                codec_ctx->priv_data,
-                "tier",
-                "high",
-                0
-            );
+        if (use_hevc_codec) {
+            av_opt_set(codec_ctx->priv_data, "tier", "high", 0);
         }
 
-        if(requested_pixel_format == AV_PIX_FMT_YUV444P) {
-            if(av_opt_set(
-                   codec_ctx->priv_data,
-                   "rgb_mode",
-                   "yuv444",
-                   0) < 0) {
+        if (requested_pixel_format == AV_PIX_FMT_YUV444P) {
+            if (av_opt_set(codec_ctx->priv_data, "rgb_mode", "yuv444", 0) < 0) {
 
-                std::cerr
-                    << "MXWrite: this NVENC build cannot convert RGBA input to yuv444p.\n";
+                std::cerr << "MXWrite: this NVENC build cannot convert RGBA input to yuv444p.\n";
 
                 avcodec_free_context(&codec_ctx);
                 avformat_free_context(format_ctx);
@@ -1819,28 +1683,16 @@ bool Writer::openInternal(const std::string &filename,
                 return false;
             }
 
-            if(!find_ffmpeg_option(extra_options, "profile")) {
-                const char *profile =
-                    use_hevc_codec
-                        ? "rext"
-                        : "high444p";
+            if (!find_ffmpeg_option(extra_options, "profile")) {
+                const char *profile = use_hevc_codec ? "rext" : "high444p";
 
-                av_opt_set(
-                    codec_ctx->priv_data,
-                    "profile",
-                    profile,
-                    0
-                );
+                av_opt_set(codec_ctx->priv_data, "profile", profile, 0);
             }
-        } else if(requested_pixel_format != AV_PIX_FMT_NONE &&
-                  requested_pixel_format != AV_PIX_FMT_YUV420P &&
-                  requested_pixel_format != AV_PIX_FMT_RGBA) {
+        } else if (requested_pixel_format != AV_PIX_FMT_NONE && requested_pixel_format != AV_PIX_FMT_YUV420P && requested_pixel_format != AV_PIX_FMT_RGBA) {
 
-            std::cerr
-                << "MXWrite: NVENC RGBA ingestion supports custom -pix_fmt "
-                   "yuv420p, yuv444p, or rgba; requested '"
-                << av_get_pix_fmt_name(requested_pixel_format)
-                << "'.\n";
+            std::cerr << "MXWrite: NVENC RGBA ingestion supports custom -pix_fmt "
+                         "yuv420p, yuv444p, or rgba; requested '"
+                      << av_get_pix_fmt_name(requested_pixel_format) << "'.\n";
 
             avcodec_free_context(&codec_ctx);
             avformat_free_context(format_ctx);
@@ -1848,10 +1700,7 @@ bool Writer::openInternal(const std::string &filename,
             return false;
         }
 
-        if(!apply_ffmpeg_options(
-               extra_options,
-               codec_ctx,
-               format_ctx)) {
+        if (!apply_ffmpeg_options(extra_options, codec_ctx, format_ctx)) {
 
             avcodec_free_context(&codec_ctx);
             avformat_free_context(format_ctx);
@@ -1861,22 +1710,13 @@ bool Writer::openInternal(const std::string &filename,
 
         extra_options_applied = true;
 
-        if(initHardwareEncoding(
-               codec,
-               requested_pixel_format,
-               true)) {
+        if (initHardwareEncoding(codec, requested_pixel_format, true)) {
 
             use_hw_encode = true;
 
-            std::cout
-                << "MXWrite: hardware encoder selected ("
-                << hw_codec_name
-                << ")\n";
+            std::cout << "MXWrite: hardware encoder selected (" << hw_codec_name << ")\n";
         } else {
-            std::cerr
-                << "MXWrite: "
-                << hw_codec_name
-                << " present but CUDA context failed, falling back to software encoder\n";
+            std::cerr << "MXWrite: " << hw_codec_name << " present but CUDA context failed, falling back to software encoder\n";
 
             fell_back_from_hardware = true;
 
@@ -1893,9 +1733,8 @@ bool Writer::openInternal(const std::string &filename,
 
             codec = avcodec_find_encoder(sw_codec_id);
 
-            if(!codec) {
-                std::cerr
-                    << "Could not find software fallback encoder.\n";
+            if (!codec) {
+                std::cerr << "Could not find software fallback encoder.\n";
 
                 avformat_free_context(format_ctx);
                 format_ctx = nullptr;
@@ -1904,25 +1743,19 @@ bool Writer::openInternal(const std::string &filename,
 
             codec_ctx = avcodec_alloc_context3(codec);
 
-            if(!codec_ctx) {
-                std::cerr
-                    << "Could not allocate fallback codec context.\n";
+            if (!codec_ctx) {
+                std::cerr << "Could not allocate fallback codec context.\n";
 
                 avformat_free_context(format_ctx);
                 format_ctx = nullptr;
                 return false;
             }
 
-            if(software_pixel_format == AV_PIX_FMT_NONE) {
-                software_pixel_format =
-                    choose_software_pixel_format(
-                        codec,
-                        requested_pixel_format
-                    );
+            if (software_pixel_format == AV_PIX_FMT_NONE) {
+                software_pixel_format = choose_software_pixel_format(codec, requested_pixel_format);
 
-                if(software_pixel_format == AV_PIX_FMT_NONE) {
-                    std::cerr
-                        << "MXWrite: software fallback encoder has no usable pixel format.\n";
+                if (software_pixel_format == AV_PIX_FMT_NONE) {
+                    std::cerr << "MXWrite: software fallback encoder has no usable pixel format.\n";
 
                     avcodec_free_context(&codec_ctx);
                     avformat_free_context(format_ctx);
@@ -1934,149 +1767,81 @@ bool Writer::openInternal(const std::string &filename,
             codec_ctx->width = width;
             codec_ctx->height = height;
             codec_ctx->time_base = stream->time_base;
-            codec_ctx->framerate =
-                AVRational{fps_num, fps_den};
+            codec_ctx->framerate = AVRational{fps_num, fps_den};
 
             codec_ctx->pix_fmt = software_pixel_format;
             codec_ctx->gop_size = 30;
             codec_ctx->max_b_frames = 0;
 
-            codec_ctx->thread_count =
-                std::max(
-                    1u,
-                    std::thread::hardware_concurrency()
-                );
+            codec_ctx->thread_count = std::max(1u, std::thread::hardware_concurrency());
 
-            if(ts_mode || opts.realtime) {
+            if (ts_mode || opts.realtime) {
                 codec_ctx->thread_type = FF_THREAD_SLICE;
                 codec_ctx->slices = 4;
             } else {
-                codec_ctx->thread_type =
-                    FF_THREAD_FRAME |
-                    FF_THREAD_SLICE;
+                codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
             }
 
             codec_ctx->delay = 0;
 
-            codec_ctx->bit_rate =
-                std::max<std::int64_t>(
-                    0,
-                    opts.bit_rate
-                );
+            codec_ctx->bit_rate = std::max<std::int64_t>(0, opts.bit_rate);
 
-            if(ts_mode || opts.realtime) {
-                codec_ctx->flags |=
-                    AV_CODEC_FLAG_LOW_DELAY;
+            if (ts_mode || opts.realtime) {
+                codec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
             }
 
             extra_options_applied = false;
         }
     }
 
-    if(!use_hw_encode) {
-        const std::string software_preset =
-            fell_back_from_hardware
-                ? nvenc_preset_to_software(
-                      lowercase_ascii(preset))
-                : preset;
+    if (!use_hw_encode) {
+        const std::string software_preset = fell_back_from_hardware ? nvenc_preset_to_software(lowercase_ascii(preset)) : preset;
 
-        set_named_encoder_option(
-            codec_ctx->priv_data,
-            "preset",
-            software_preset
-        );
+        set_named_encoder_option(codec_ctx->priv_data, "preset", software_preset);
 
-        std::string tune =
-            opts.realtime
-                ? std::string("zerolatency")
-                : opts.tune;
+        std::string tune = opts.realtime ? std::string("zerolatency") : opts.tune;
 
-        if(fell_back_from_hardware) {
-            const std::string lowered_tune =
-                lowercase_ascii(tune);
+        if (fell_back_from_hardware) {
+            const std::string lowered_tune = lowercase_ascii(tune);
 
-            if(lowered_tune == "hq" ||
-               lowered_tune == "uhq") {
+            if (lowered_tune == "hq" || lowered_tune == "uhq") {
 
                 tune.clear();
-            } else if(lowered_tune == "ll" ||
-                      lowered_tune == "ull") {
+            } else if (lowered_tune == "ll" || lowered_tune == "ull") {
 
                 tune = "zerolatency";
-            } else if(lowered_tune == "lossless") {
+            } else if (lowered_tune == "lossless") {
                 tune.clear();
 
-                if(use_hevc_codec) {
-                    av_opt_set(
-                        codec_ctx->priv_data,
-                        "x265-params",
-                        "lossless=1",
-                        0
-                    );
+                if (use_hevc_codec) {
+                    av_opt_set(codec_ctx->priv_data, "x265-params", "lossless=1", 0);
                 } else {
-                    av_opt_set(
-                        codec_ctx->priv_data,
-                        "qp",
-                        "0",
-                        0
-                    );
+                    av_opt_set(codec_ctx->priv_data, "qp", "0", 0);
                 }
             }
         }
 
-        if(!tune.empty() && tune != "none") {
-            set_named_encoder_option(
-                codec_ctx->priv_data,
-                "tune",
-                tune
-            );
+        if (!tune.empty() && tune != "none") {
+            set_named_encoder_option(codec_ctx->priv_data, "tune", tune);
         }
 
-        if(opts.bit_rate <= 0) {
-            set_named_encoder_option(
-                codec_ctx->priv_data,
-                "crf",
-                crf_str
-            );
+        if (opts.bit_rate <= 0) {
+            set_named_encoder_option(codec_ctx->priv_data, "crf", crf_str);
         }
 
-        if(opts.realtime &&
-           codec->id == AV_CODEC_ID_H264) {
+        if (opts.realtime && codec->id == AV_CODEC_ID_H264) {
 
-            av_opt_set(
-                codec_ctx->priv_data,
-                "x264-params",
-                "bframes=0:ref=1:me=dia:subme=0",
-                0
-            );
+            av_opt_set(codec_ctx->priv_data, "x264-params", "bframes=0:ref=1:me=dia:subme=0", 0);
 
-            av_opt_set(
-                codec_ctx->priv_data,
-                "force_cfr",
-                "1",
-                0
-            );
+            av_opt_set(codec_ctx->priv_data, "force_cfr", "1", 0);
         }
     }
 
-    const std::vector<FfmpegOption>
-        translated_fallback_options =
-            fell_back_from_hardware
-                ? software_fallback_options(
-                      extra_options,
-                      use_hevc_codec)
-                : std::vector<FfmpegOption>{};
+    const std::vector<FfmpegOption> translated_fallback_options = fell_back_from_hardware ? software_fallback_options(extra_options, use_hevc_codec) : std::vector<FfmpegOption>{};
 
-    const std::vector<FfmpegOption> &options_to_apply =
-        fell_back_from_hardware
-            ? translated_fallback_options
-            : extra_options;
+    const std::vector<FfmpegOption> &options_to_apply = fell_back_from_hardware ? translated_fallback_options : extra_options;
 
-    if(!extra_options_applied &&
-       !apply_ffmpeg_options(
-           options_to_apply,
-           codec_ctx,
-           format_ctx)) {
+    if (!extra_options_applied && !apply_ffmpeg_options(options_to_apply, codec_ctx, format_ctx)) {
 
         avcodec_free_context(&codec_ctx);
         avformat_free_context(format_ctx);
@@ -2086,15 +1851,12 @@ bool Writer::openInternal(const std::string &filename,
 
     time_base = tb;
 
-    if(format_ctx->oformat->flags & AVFMT_GLOBALHEADER) {
+    if (format_ctx->oformat->flags & AVFMT_GLOBALHEADER) {
         codec_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     }
 
-    if(avcodec_open2(codec_ctx, codec, nullptr) < 0) {
-        std::cerr
-            << "MXWrite: could not open encoder '"
-            << codec->name
-            << "'. The encoder may require unavailable hardware or options.\n";
+    if (avcodec_open2(codec_ctx, codec, nullptr) < 0) {
+        std::cerr << "MXWrite: could not open encoder '" << codec->name << "'. The encoder may require unavailable hardware or options.\n";
 
         avcodec_free_context(&codec_ctx);
         avformat_free_context(format_ctx);
@@ -2102,15 +1864,11 @@ bool Writer::openInternal(const std::string &filename,
         return false;
     }
 
-    active_encoder_hardware =
-        codec_uses_hardware(codec);
+    active_encoder_hardware = codec_uses_hardware(codec);
 
-    if(avcodec_parameters_from_context(
-           stream->codecpar,
-           codec_ctx) < 0) {
+    if (avcodec_parameters_from_context(stream->codecpar, codec_ctx) < 0) {
 
-        std::cerr
-            << "Could not copy codec parameters.\n";
+        std::cerr << "Could not copy codec parameters.\n";
 
         avcodec_free_context(&codec_ctx);
         avformat_free_context(format_ctx);
@@ -2118,16 +1876,10 @@ bool Writer::openInternal(const std::string &filename,
         return false;
     }
 
-    if(!(format_ctx->oformat->flags & AVFMT_NOFILE)) {
-        if(avio_open(
-               &format_ctx->pb,
-               filename.c_str(),
-               AVIO_FLAG_WRITE) < 0) {
+    if (!(format_ctx->oformat->flags & AVFMT_NOFILE)) {
+        if (avio_open(&format_ctx->pb, filename.c_str(), AVIO_FLAG_WRITE) < 0) {
 
-            std::cerr
-                << "Could not open output file: "
-                << filename
-                << "\n";
+            std::cerr << "Could not open output file: " << filename << "\n";
 
             avcodec_free_context(&codec_ctx);
             avformat_free_context(format_ctx);
@@ -2136,9 +1888,7 @@ bool Writer::openInternal(const std::string &filename,
         }
     }
 
-    if(avformat_write_header(
-           format_ctx,
-           nullptr) < 0) {
+    if (avformat_write_header(format_ctx, nullptr) < 0) {
 
         std::cerr << "Error writing MP4 header.\n";
 
@@ -2151,12 +1901,11 @@ bool Writer::openInternal(const std::string &filename,
 
     updateBytesWritten();
 
-    if(!use_hw_encode) {
+    if (!use_hw_encode) {
         frameYUV = av_frame_alloc();
 
-        if(!frameYUV) {
-            std::cerr
-                << "Could not allocate YUV frame.\n";
+        if (!frameYUV) {
+            std::cerr << "Could not allocate YUV frame.\n";
 
             avio_closep(&format_ctx->pb);
             avcodec_free_context(&codec_ctx);
@@ -2169,9 +1918,8 @@ bool Writer::openInternal(const std::string &filename,
         frameYUV->width = width;
         frameYUV->height = height;
 
-        if(av_frame_get_buffer(frameYUV, 32) < 0) {
-            std::cerr
-                << "Could not allocate frame buffer for YUV frame.\n";
+        if (av_frame_get_buffer(frameYUV, 32) < 0) {
+            std::cerr << "Could not allocate frame buffer for YUV frame.\n";
 
             av_frame_free(&frameYUV);
             avio_closep(&format_ctx->pb);
@@ -2181,22 +1929,10 @@ bool Writer::openInternal(const std::string &filename,
             return false;
         }
 
-        sws_ctx = sws_getContext(
-            width,
-            height,
-            AV_PIX_FMT_RGBA,
-            width,
-            height,
-            software_pixel_format,
-            SWS_FAST_BILINEAR,
-            nullptr,
-            nullptr,
-            nullptr
-        );
+        sws_ctx = sws_getContext(width, height, AV_PIX_FMT_RGBA, width, height, software_pixel_format, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
 
-        if(!sws_ctx) {
-            std::cerr
-                << "Could not initialize conversion context.\n";
+        if (!sws_ctx) {
+            std::cerr << "Could not initialize conversion context.\n";
 
             av_frame_free(&frameYUV);
             avio_closep(&format_ctx->pb);
@@ -2208,8 +1944,7 @@ bool Writer::openInternal(const std::string &filename,
     }
 
     opened = true;
-    recordingStart =
-        std::chrono::steady_clock::now();
+    recordingStart = std::chrono::steady_clock::now();
 
     startEncoderThread();
 

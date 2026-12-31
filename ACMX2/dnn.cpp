@@ -234,7 +234,7 @@ namespace ac_dnn {
                     return;
                 }
 
-               net = cv::dnn::readNetFromONNX(modelPath.string());
+                net = cv::dnn::readNetFromONNX(modelPath.string());
 
                 if (net.empty())
                     return;

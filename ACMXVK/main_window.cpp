@@ -8,13 +8,9 @@ namespace acmxvk {
         constexpr int COLOR_TRANSFER_SMPTE2084 = 16;
         constexpr int COLOR_TRANSFER_ARIB_STD_B67 = 18;
 
-        template <typename Sprite>
-        constexpr bool HAS_ORIGINAL_FRAME_TEXTURE = requires(Sprite &sprite, const Sprite &source) {
-            sprite.shareOriginalFrameTexture(source);
-        };
+        template <typename Sprite> constexpr bool HAS_ORIGINAL_FRAME_TEXTURE = requires(Sprite &sprite, const Sprite &source) { sprite.shareOriginalFrameTexture(source); };
 
-        template <typename Sprite>
-        void share_original_frame_texture(Sprite &sprite, const Sprite &source) {
+        template <typename Sprite> void share_original_frame_texture(Sprite &sprite, const Sprite &source) {
             if constexpr (HAS_ORIGINAL_FRAME_TEXTURE<Sprite>) {
                 sprite.shareOriginalFrameTexture(source);
             }
@@ -765,7 +761,7 @@ namespace acmxvk {
             const int card_width = extent.width > 0U ? static_cast<int>(extent.width) : recording_width;
             const int card_height = extent.height > 0U ? static_cast<int>(extent.height) : recording_height;
             const fs::path card_font_path = overlay_font_path(options);
-            constexpr std::array<std::string_view, 2> PARAGRAPHS{"PHOTOSENSITIVITY WARNING","This video may contain rapidly changing images, high-contrast patterns, and intense visual motion."};
+            constexpr std::array<std::string_view, 2> PARAGRAPHS{"PHOTOSENSITIVITY WARNING", "This video may contain rapidly changing images, high-contrast patterns, and intense visual motion."};
             const int margin = std::max(2, card_width / 16);
             const int max_text_width = card_width - 2 * margin;
             const int max_text_height = card_height - 2 * std::max(2, card_height / 12);
@@ -4177,9 +4173,7 @@ namespace acmxvk {
 
     [[nodiscard]] bool MainWindow::continuousReadbackEnabled() const { return writer.is_open() || options.png_output || options.generate_interval > 0; }
 
-    [[nodiscard]] bool MainWindow::preserveWarningAudioTimeline() const {
-        return options.photosensitivity_warning && options.constant_frame_rate && source_kind == SourceKind::Video && !options.mute_output && (options.use_source_audio || options.copy_audio || !options.audio_file.empty());
-    }
+    [[nodiscard]] bool MainWindow::preserveWarningAudioTimeline() const { return options.photosensitivity_warning && options.constant_frame_rate && source_kind == SourceKind::Video && !options.mute_output && (options.use_source_audio || options.copy_audio || !options.audio_file.empty()); }
 
     void MainWindow::openOutput() {
         if (options.output_file.empty() && !options.png_output && options.generate_interval <= 0) {
@@ -5947,8 +5941,7 @@ namespace acmxvk {
             } else {
                 setPostProcessingShaderParams(index, 1.0F, 1.0F, 1.0F, elapsed);
             }
-            sprite->setMouseState(mouse_x, mouse_y, mouse_pressed ? 1.0F : 0.0F,
-                                  index == photosensitivity_mitigation_post_process_index ? static_cast<float>(options.photosensitivity_mitigation_strength) : 0.0F);
+            sprite->setMouseState(mouse_x, mouse_y, mouse_pressed ? 1.0F : 0.0F, index == photosensitivity_mitigation_post_process_index ? static_cast<float>(options.photosensitivity_mitigation_strength) : 0.0F);
             sprite->setUniform0(legacy_alpha, compatibility_time, static_cast<float>(width), static_cast<float>(height));
             sprite->setUniform1(delta, audio_amplitude, audio_frequency, frame_rate);
             sprite->setUniform2(shader_frame, elapsed, audio_sample_rate, audio_peak);
