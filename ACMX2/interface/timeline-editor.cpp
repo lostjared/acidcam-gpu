@@ -86,6 +86,7 @@ namespace acmxvk::timeline {
                     setFixedHeight(31);
                     setMouseTracking(true);
                     setObjectName("timelineRuler");
+                    setToolTip("Shift-drag to select a range for Random FX. Click to clear the range.");
                 }
                 void paintEvent(QPaintEvent *event) override { tracks.paint_ruler(event); }
                 void mousePressEvent(QMouseEvent *event) override { tracks.mousePressEvent(event); }
@@ -106,6 +107,8 @@ namespace acmxvk::timeline {
             static constexpr int extra_height = 52;
             int head = 0;
             int selected = -1;
+            int range_first = 0;
+            int range_end = 0;
             double scale = 1;
             std::function<void(int)> seek;
             std::function<void(int, int)> move_clip;
@@ -131,11 +134,18 @@ namespace acmxvk::timeline {
 
           private:
             int drag = -1;
+            int range_anchor = -1;
             int target = -1;
             int audio_drag = -1;
             int grab_offset = 0;
             int drop_frame = 0;
             int drop_lane = 2;
+            void mark_range(int pos) {
+                range_first = std::min(range_anchor, pos);
+                range_end = std::max(range_anchor, pos) + 1;
+                ruler->update();
+                update();
+            }
             int lane_at(int y) const { return y < extra_top ? -1 : 2 + (y - extra_top) / extra_height; }
             int audio_at(int pos, int lane) const {
                 for (int i = 0; i < project.audio_clips.size(); ++i) {
@@ -163,6 +173,14 @@ namespace acmxvk::timeline {
                     return;
                 const int pos = frame(event->pos().x());
                 const int y = event->pos().y();
+                if (y < 31 && event->modifiers().testFlag(Qt::ShiftModifier)) {
+                    range_anchor = pos;
+                    mark_range(pos);
+                    seek(pos);
+                    return;
+                }
+                range_first = range_end = 0;
+                ruler->update();
                 audio_drag = audio_at(pos, lane_at(y));
                 if (audio_drag >= 0) {
                     drop_frame = project.audio_clips[audio_drag].start;
@@ -193,7 +211,9 @@ namespace acmxvk::timeline {
             void mouseMoveEvent(QMouseEvent *event) override {
                 const int pos = frame(event->pos().x());
                 if (event->buttons() & Qt::LeftButton) {
-                    if (audio_drag >= 0 && audio_drag < project.audio_clips.size()) {
+                    if (range_anchor >= 0)
+                        mark_range(pos);
+                    else if (audio_drag >= 0 && audio_drag < project.audio_clips.size()) {
                         drop_frame = std::max(0, pos - grab_offset);
                         drop_lane = qBound(2, lane_at(event->pos().y()), 3);
                         update();
@@ -229,7 +249,13 @@ namespace acmxvk::timeline {
                 }
             }
 
-            void mouseReleaseEvent(QMouseEvent *) override {
+            void mouseReleaseEvent(QMouseEvent *event) override {
+                if (range_anchor >= 0) {
+                    mark_range(frame(event->pos().x()));
+                    range_anchor = -1;
+                    seek(range_first);
+                    return;
+                }
                 if (audio_drag >= 0 && audio_drag < project.audio_clips.size())
                     move_audio(audio_drag, drop_frame, drop_lane);
                 audio_drag = -1;
@@ -429,6 +455,13 @@ namespace acmxvk::timeline {
             }
 
             void draw_guides(QPainter &p, QPaintEvent *event) {
+                if (range_end > range_first) {
+                    const int x = qRound(range_first * scale);
+                    const int w = std::max(1, qRound(range_end * scale) - x);
+                    p.fillRect(x, 0, w, audio_top, QColor(69, 217, 235, 44));
+                    p.setPen(QColor("#67dbed"));
+                    p.drawRect(x, 1, w, audio_top - 3);
+                }
                 const auto &markers = project.beat_markers;
                 if (!markers.isEmpty()) {
                     const QColor color(project.peak_markers ? "#f39ade" : "#ffce64");
@@ -589,6 +622,7 @@ namespace acmxvk::timeline {
             QPushButton *redo = nullptr;
             QPushButton *paste_fx = nullptr;
             QPushButton *presets = nullptr;
+            QPushButton *random_fx = nullptr;
             QPushButton *transitions = nullptr;
             QPushButton *beats = nullptr;
             QPushButton *previous_marker = nullptr;
@@ -1037,6 +1071,22 @@ namespace acmxvk::timeline {
                 status->setText(QString("Applied effect preset to clip %1. Undo restores the previous settings.").arg(tracks->selected + 1));
             });
             presets->setToolTip("Save the selected clip's effects or apply a saved preset.");
+            random_fx = button(edit, "Random FX...", [this] {
+                stop_monitor();
+                Project edited = project;
+                int first = tracks->range_first;
+                bool preview = false;
+                if (!edit_random_effects(this, edited, tracks->selected, shaders, first, tracks->range_end, preview))
+                    return;
+                snapshot();
+                project = edited;
+                state.frame = first;
+                refresh();
+                status->setText("Generated shader chains. Undo restores the entire edit.");
+                if (preview)
+                    request_preview(PreviewMode::FromPlayhead);
+            });
+            random_fx->setToolTip("Generate shader chains for a clip or range. Shift-drag the ruler to select frames.");
             tracks->edit_join = [this](int i) {
                 if (i < 0 || i + 1 >= project.clips.size())
                     return;
@@ -1312,6 +1362,7 @@ namespace acmxvk::timeline {
 
         void Editor::refresh() {
             updating = true;
+            tracks->range_first = tracks->range_end = 0;
             // Markers are timeline positions. Keep them when video clips are
             // reordered, but drop positions beyond a shortened edit.
             auto &markers = project.beat_markers;
@@ -1321,6 +1372,7 @@ namespace acmxvk::timeline {
             if (markers.isEmpty())
                 project.peak_markers = false;
             beats->setEnabled(!project.clips.isEmpty());
+            random_fx->setEnabled(!project.clips.isEmpty());
             transitions->setEnabled(project.clips.size() >= 2);
             beats->setText(markers.isEmpty() ? "Beats..." : QString(project.peak_markers ? "Beats (%1 peaks)..." : "Beats (%1)...").arg(markers.size()));
             previous_marker->setVisible(!markers.isEmpty());

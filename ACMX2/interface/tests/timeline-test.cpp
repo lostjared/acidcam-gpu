@@ -1,5 +1,6 @@
 #include "timeline-beats.hpp"
 #include "timeline-preview.hpp"
+#include "timeline-random.hpp"
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
@@ -194,6 +195,122 @@ static bool write_video(const QString &path) {
         source.write(QByteArray(384, '\0'));
     }
     source.close();
+    return true;
+}
+
+static bool test_random_effects() {
+    QTemporaryDir dir;
+    const QStringList pool{"one.frag.spv", "two.comp.spv", "three.frag.spv"};
+    for (const auto &name : pool) {
+        QFile shader(dir.filePath(name));
+        if (!shader.open(QIODevice::WriteOnly))
+            return false;
+    }
+    if (available_random_shaders(dir.path(), pool + QStringList{"missing.spv", "source.frag", "../pass.spv", dir.filePath(pool.first())}) != pool)
+        return false;
+    Project p;
+    p.media.append(Media{"a.mkv", 5, true});
+    Clip a{0, 6, 26};
+    a.shaders << "original.frag.spv";
+    a.morph_shaders << "target.frag.spv";
+    a.animation.curves["morph"] = {{0, 0}, {19, 1}};
+    a.animation.curves["strength"] = {{4, 1}, {15, 0.4}};
+    a.dnn = "onnx";
+    a.model = "model.yaml";
+    a.mute = true;
+    p.clips = {a, Clip{0, 30, 50}};
+    p.beat_markers = {4, 14, 20, 22, 29};
+    p.audio_clips.append(AudioClip{"track.wav", 2, 3, 0, 19});
+    RandomOptions o;
+    o.first = 4;
+    o.end = 29;
+    o.change = RandomOptions::Interval;
+    o.interval = 6;
+    o.minimum = o.maximum = 2;
+    o.seed = 100;
+    const auto plan = random_plan(p, o, pool);
+    const auto repeat = random_plan(p, o, {pool[2], pool[1], pool[0], pool[1]});
+    if (!plan.error.isEmpty() || plan.regions.size() != 6 || repeat.regions.size() != plan.regions.size())
+        return false;
+    for (int i = 0; i < plan.regions.size(); ++i) {
+        const auto &chain = plan.regions[i].shaders;
+        if (chain != repeat.regions[i].shaders || chain.size() != 2 || chain[0] == chain[1])
+            return false;
+    }
+    if (plan.regions[2].shaders != plan.regions[3].shaders || plan.regions[3].end != 22)
+        return false; // An interval straddling a source cut keeps the same draw.
+    auto edit = p;
+    PreviewCache cache;
+    cache.begin(preview_job(p, 0), {});
+    if (!plan.apply(edit) || edit.frames() != p.frames() || cache.active.matches(edit, {}) || edit.beat_markers != p.beat_markers ||
+        edit.audio_clips.size() != 1 || edit.audio_clips.first().start != 3)
+        return false;
+    for (int frame = 0; frame < p.frames(); ++frame) {
+        const int before = p.at(frame), after = edit.at(frame);
+        const auto &old = p.clips[before];
+        const auto &c = edit.clips[after];
+        const int local = frame - edit.start(after);
+        if (c.in + local != old.in + frame - p.start(before) || c.mute != old.mute || c.morph_shaders != old.morph_shaders || c.model != old.model)
+            return false;
+        for (auto it = old.animation.curves.cbegin(); it != old.animation.curves.cend(); ++it)
+            if (qAbs(sample(it.value(), frame - p.start(before)) - sample(c.animation.curves.value(it.key()), local)) > 1e-8)
+                return false;
+        if ((frame < o.first || frame >= o.end) != (c.shaders == old.shaders))
+            return false;
+    }
+    o.change = RandomOptions::Once;
+    o.append = true;
+    auto shared = random_plan(p, o, pool);
+    if (shared.regions.size() != 2 || shared.regions.first().shaders != a.shaders + shared.regions.last().shaders)
+        return false;
+    o.append = false;
+    o.change = RandomOptions::PerClip;
+    const auto per_clip = random_plan(p, o, pool);
+    if (per_clip.regions.size() != 2 || per_clip.regions.first().shaders == per_clip.regions.last().shaders)
+        return false;
+    p.clips[0].transition = {"fade", 4};
+    o.change = RandomOptions::Markers;
+    edit = p;
+    const auto marked = random_plan(p, o, pool);
+    if (marked.skipped != 1 || !marked.apply(edit) || !edit.validate_transitions().isEmpty() || edit.frames() != 36 || edit.start(edit.at(22)) != 22)
+        return false;
+    o.first = 17;
+    if (random_plan(p, o, pool).error.isEmpty())
+        return false;
+    o.clip = 0;
+    o.change = RandomOptions::Once;
+    edit = p;
+    const auto single = random_plan(p, o, pool);
+    if (single.regions.size() != 1 || single.regions.first().end != 20 || !single.apply(edit) || edit.clips.size() != 2 ||
+        edit.clips[0].transition.frames != 4 || !edit.clips[1].shaders.isEmpty())
+        return false;
+    o.minimum = 1;
+    o.change = RandomOptions::Interval;
+    o.interval = 1;
+    if (random_plan(p, o, {"one.frag.spv"}).regions.size() != 1)
+        return false;
+    if (random_plan(p, o, {}).error.isEmpty() || random_plan(p, o, a.shaders).apply(p))
+        return false;
+    // Exercise every possible pair of edges across a transition. A rejected
+    // edit must be atomic, and valid edits cannot affect an outside frame.
+    o.clip = -1;
+    o.interval = 3;
+    for (o.first = 0; o.first < p.frames(); ++o.first) {
+        for (o.end = o.first + 1; o.end <= p.frames(); ++o.end) {
+            edit = p;
+            const auto range = random_plan(p, o, pool);
+            if (!range.error.isEmpty()) {
+                if (range.apply(edit) || edit.clips.size() != p.clips.size())
+                    return false;
+                continue;
+            }
+            if (!range.apply(edit) || edit.frames() != p.frames() || !edit.validate_transitions().isEmpty())
+                return false;
+            for (const auto &r : range.regions)
+                if (r.first < o.first || r.end > o.end)
+                    return false;
+        }
+    }
     return true;
 }
 
@@ -635,6 +752,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_random_effects())
+        return 46;
     if (!test_shader_morph())
         return 44;
     if (!test_transitions())

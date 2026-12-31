@@ -18,7 +18,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Effect presets** — Save and reuse shader chains, DNN settings and processing options.
 - [x] **Transitions** — Add crossfades, wipes, dissolves and GPU shader transitions between clips.
 - [x] **Shader morphing** — Blend gradually between two shader chains.
-- [ ] **Random effect generator** — Generate shader chains for selected timeline regions.
+- [x] **Random effect generator** — Generate shader chains for selected timeline regions.
 - [ ] **Shader thumbnail browser** — Preview shaders on the current video frame.
 
 ## Version 5 — Multitrack editing
