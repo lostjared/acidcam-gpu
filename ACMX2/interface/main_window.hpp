@@ -234,6 +234,7 @@ class MainWindow : public QMainWindow {
     QAction *listMenu_new = nullptr, *listMenu_shader = nullptr, *listMenu_remove = nullptr, *listMenu_set_current = nullptr, *listMenu_up = nullptr, *listMenu_down = nullptr, *listMenu_shuffle = nullptr, *listMenu_sort = nullptr;
     QAction *libraryBuilderAction = nullptr;
     QAction *effectPacksAction = nullptr;
+    QAction *timelineAction = nullptr;
     EffectPackBrowser *effectPackBrowser = nullptr;
     DeepDreamConfiguration active_effect_pack_dream;
     QAction *helpMenu_about = nullptr;

@@ -2,6 +2,14 @@
 
 Qt-based GUI launcher for the ACMX2 and ACMXVK engines.
 
+Select **Backend > ACMXVK** and **Project > Timeline Editor** to arrange
+multiple videos and assign different effects to each section. **Timeline
+Properties** controls picture size, frame rate, video and audio encoding,
+and texture history for that project. It leaves the live Session settings
+unchanged. Export to MP4, MKV, MOV or WebM.
+The [timeline guide](../../ACMXVK/README.md#timeline-editor) covers setup,
+preview, project files and export.
+
 ## Backend Integration
 
 Interface version 2.142.0 includes the current ACMXVK integration increments:

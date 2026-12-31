@@ -126,6 +126,10 @@ app = project.QtProgram(
         "shaderlibrary.cpp",
         "shaderpass.cpp",
         "syntax.cpp",
+        "timeline.cpp",
+        "timeline-output.cpp",
+        "timeline-properties.cpp",
+        "timeline-editor.cpp",
         "uniform-reference.cpp",
         "qresource.qrc",
         *windows_icon_source(

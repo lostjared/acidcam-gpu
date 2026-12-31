@@ -1,0 +1,10 @@
+#pragma once
+
+#include "timeline.hpp"
+
+class QWidget;
+
+namespace acmxvk::timeline {
+    bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg);
+    void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain);
+} // namespace acmxvk::timeline

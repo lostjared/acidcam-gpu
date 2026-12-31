@@ -107,6 +107,94 @@ frame-readback, 3D, crossfade, history, capture, and frame-upload methods are
 standard out-of-class definitions in `main_window.cpp`. The former ordered
 `.ipp` implementation sections have been fully retired.
 
+## Timeline editor
+
+In the [Qt interface](../ACMX2/interface/README.md), select **Backend > ACMXVK**
+and then **Project > Timeline Editor**. The live shader controls remain available
+when you close the editor. Timeline editing is exclusive to ACMXVK.
+
+1. **Add videos** or drop local files into the editor. Each file enters the media
+   bin and is appended to the sequence. Double-click a bin item to reuse it.
+   A video selected in the live session is added when the editor opens.
+2. Open **Timeline Properties** to choose an output size, frame rate, codecs
+   and effect settings. The ruler shows
+   `hours:minutes:seconds:frames`. Drag along the ruler to scrub, step one frame
+   at a time, or use **Play** to review the sources. The monitor is silent.
+3. Click **Split at playhead** (`Ctrl+K`) at the start and end of the portion to
+   change. Each section inherits its previous effects. **In** and **Out** trim
+   the selected clip in source frames at the project rate, with Out excluded.
+   Drag clips to reorder them. Duplicate, delete, undo and redo work on the
+   sequence without modifying the source files.
+4. Select a section. In **Shader chain**, search for a pass, click **Add pass**
+   and use **Up** and **Down** to change the order. **Use live chain** copies
+   the active pre-passes and selected shader. The compiled library is shared
+   by the project. Use **Playback > Build** in the launcher to compile a source
+   library before selecting it. An empty chain leaves the video unchanged
+   unless DNN or CUDA processing is selected.
+5. **DNN / GPU** accepts an edge or human segmentation ONNX model, a generic
+   ONNX YAML configuration, or comma-separated CUDA filter indices. These
+   require the matching engine build features. **Copy FX** and **Paste FX**
+   transfer the effect settings between clips without changing trim or mute.
+6. **Preview effects** renders up to five seconds starting at the playhead at
+   reduced resolution. **Save** writes a separate `.acmxtimeline` JSON file.
+   It stores paths relative to the project when possible. Keep the referenced
+   videos, compiled library, and model files available when reopening it.
+7. **Render** shows the chosen container, initially **Render MP4**. Choose a
+   new filename. The editor tests the export settings with a short encode,
+   then runs ACMXVK headlessly for each processed section. Cancel removes
+   the intermediate files.
+
+This version uses one contiguous video track with hard cuts and linked source
+audio. The FX and audio lanes show the selected settings for each clip.
+Shader time and history restart at each cut and at the start of a preview.
+Projects support up to 24 hours. Allow disk space beside the destination for
+lossless FFV1 intermediates, which can be substantially larger than the input.
+
+The editor needs a recent **FFmpeg executable** with FFV1, libx264 for
+previews, the selected export encoders and the `-readrate_initial_burst`
+playback option in addition to the FFmpeg
+libraries linked by the interface. Put it on PATH or use **FFmpeg path**
+in the media bin. Windows also checks the application directory and
+`C:\msys64\ucrt64\bin`.
+
+### Timeline Properties
+
+These settings belong to the timeline project. The live **Session** dialog
+and its saved preferences stay separate. **OK** applies changes as a single
+undoable edit. **Save** writes version 2 of the project. Version 1 files open
+with their original size, frame rate and per-clip history choices, using
+MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
+
+* **Picture** offers landscape and portrait presets, **Match first clip**, or
+  custom even dimensions from 16 to 8192 pixels per side. Changing the
+  constant frame rate rounds cuts to the nearest frame. The editor rejects
+  changes that would erase a short clip. Rotate sources and fit, fill or
+  stretch them before effects. Vertical flip applies to the final image.
+  The optional photosensitivity warning adds four silent seconds at the
+  beginning of the export, outside the edit.
+* **Video encoding** selects MP4, MKV, MOV or WebM. The editor filters its
+  supported encoders by container and the selected FFmpeg build. For example,
+  choose MOV for ProRes, MKV for FFV1, or WebM for VP9. Hardware encoders
+  also need a compatible device and driver. Depending on the encoder, set
+  quality or target bitrate, preset, tune, pixel format and keyframe interval.
+  **Show encoder options** lists the extra option/value pairs accepted by
+  the editor and the encoder's FFmpeg help. Processing uses 8-bit SDR inputs
+  even when exporting to a higher bit depth.
+* **Audio** selects an encoder and, where applicable, bitrate. Sources are
+  normalized to 48 kHz stereo. Silent and muted sections keep their place.
+  Select **none** to omit audio. Projects without any unmuted audio sources
+  export video only.
+* **Effects & history** can follow each clip, enable texture history for all
+  effects or leave it to shaders that require it. Switching modes preserves
+  clip choices. Set 1–64 history layers and the number of frames to skip
+  between writes. Zero stores every frame. ACMXVK currently treats
+  `--texture-cache-array` as an alias for `--texture-cache`. This tab also
+  controls shader time speed, CUDA device and buffer, and photosensitivity
+  mitigation strength.
+
+**Preview effects** uses the project processing settings with a silent
+H.264 preview up to 960×540. Only the final render uses the export codecs.
+
 ## Requirements
 
 - A C++20 compiler and CMake 3.20 or newer

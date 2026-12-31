@@ -11,6 +11,7 @@
 #include "settings.hpp"
 #include "shader-manifest.hpp"
 #include "stable-diffusion-settings.hpp"
+#include "timeline-editor.hpp"
 #include "uniform-reference.hpp"
 #include <QApplication>
 #include <QCheckBox>
@@ -1453,6 +1454,35 @@ void MainWindow::initControls() {
     menuBar()->setNativeMenuBar(false);
     fileMenu = menuBarPtr->addMenu(tr("File"));
     projectMenu = menuBarPtr->addMenu(tr("Project"));
+    timelineAction = projectMenu->addAction(tr("Timeline Editor..."));
+    connect(timelineAction, &QAction::triggered, this, [this] {
+        if (active_backend != acmx2::Backend::Acmxvk)
+            return;
+        QString exe = executable_path.isEmpty() ? acmx2::default_backend_executable(active_backend) : executable_path;
+#ifdef BUILD_BUNDLE
+        exe = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Helpers/acmxvk");
+#endif
+        if (QFileInfo(exe).isRelative()) {
+            const QString local = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(exe);
+            exe = QFileInfo(local).isExecutable() ? local : QStandardPaths::findExecutable(exe);
+        }
+        const QString assets = resolve_backend_assets_path(active_backend, exe, shader_path);
+        QString library, error;
+        QStringList chain;
+        if (!shader_path.isEmpty() && resolve_acmxvk_runtime_library(shader_path, library, error)) {
+            if (shader_pass_enabled) {
+                for (const auto &pass : shader_pass_names)
+                    chain << acmxvk_runtime_shader_name(pass);
+            }
+            if (currentShaderRow() >= 0)
+                chain << acmxvk_runtime_shader_name(currentShaderName());
+        } else {
+            library = QDir(assets).filePath("shaders");
+            if (!error.isEmpty())
+                Log(error);
+        }
+        acmxvk::timeline::open_editor(this, {exe, assets, {}}, library, video_file, chain);
+    });
     cameraMenu = menuBarPtr->addMenu(tr("Session"));
     backendMenu = menuBarPtr->addMenu(tr("Backend"));
     playbackMenu = menuBarPtr->addMenu(tr("Playback"));
@@ -4146,6 +4176,8 @@ void MainWindow::update_backend_ui() {
         backendAcmxvkAction->setChecked(active_backend == acmx2::Backend::Acmxvk);
     if (projectMenu)
         projectMenu->setEnabled(active_backend == acmx2::Backend::Acmxvk);
+    if (timelineAction)
+        timelineAction->setVisible(active_backend == acmx2::Backend::Acmxvk);
     if (effectPacksAction)
         effectPacksAction->setVisible(active_backend == acmx2::Backend::Acmxvk);
     if (photosensitivityMitigationAction)

@@ -1,0 +1,162 @@
+#include "timeline.hpp"
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QTemporaryDir>
+#include <iostream>
+
+using namespace acmxvk::timeline;
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    Project p;
+    p.media.append(Media{"sample.mp4", 5, true, QSize(320, 180)});
+    Clip c;
+    c.in = 10;
+    c.out = 100;
+    c.shaders << "a.frag.spv" << "b.comp.spv" << "c.frag.spv";
+    c.dnn = "background";
+    c.model = "person.onnx";
+    p.clips.append(c);
+    if (p.split(0) || p.split(90) || !p.split(24) || p.split(24) || p.frames() != 90 || p.at(23) != 0 || p.at(24) != 1 || p.at(90) != -1)
+        return 1;
+    if (p.clips[0].out != 34 || p.clips[1].in != 34 || p.clips[1].shaders != c.shaders)
+        return 2;
+    const auto preview = p.range(20, 15);
+    if (preview.frames() != 15 || preview.clips.size() != 2 || preview.clips.first().in != 30 || preview.clips.last().out != 45)
+        return 3;
+    Project converted = p;
+    if (!converted.change_fps(60) || converted.frames() != 180 || converted.clips[0].out != converted.clips[1].in || !converted.change_fps(30))
+        return 12;
+    if (!converted.split(1) || converted.change_fps(1) || converted.fps != 30 || converted.frames() != 90)
+        return 13;
+    const auto args = effect_arguments(c, "library", "assets");
+    if (!args.contains("10:a.frag.spv10:b.comp.spv") || !args.contains("c.frag.spv") || !args.contains("--human") || !args.contains("--background"))
+        return 4;
+    QTemporaryDir temp;
+    QFile file(temp.filePath("test.acmxtimeline"));
+    if (!file.open(QIODevice::WriteOnly))
+        return 5;
+    file.write(R"({"format":"acmxvk-timeline","version":1,"fps":30,"width":320,"height":180,"media":[],"clips":[{"source":0,"in":0,"out":10}]})");
+    file.close();
+    if (load(file.fileName(), p).isEmpty() || p.frames() != 90)
+        return 6;
+
+    // A version 1 project keeps the old defaults. Saving upgrades it to version 2.
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return 15;
+    file.write(R"({"format":"acmxvk-timeline","version":1,"fps":24,"width":640,"height":360,"media":[],"clips":[]})");
+    file.close();
+    Project legacy;
+    if (!load(file.fileName(), legacy).isEmpty() || legacy.output.json() != Output{}.json() || legacy.processing.history != "clip" || legacy.fps != 24)
+        return 16;
+    legacy.output.container = "mkv";
+    legacy.output.audio = "flac";
+    legacy.output.preset = "slow";
+    legacy.output.rate = "bitrate";
+    legacy.output.bitrate = "8M";
+    legacy.output.parameters = "-bf 2 -refs 3";
+    legacy.output.key_interval = 48;
+    legacy.processing.history = "all";
+    legacy.processing.layers = 12;
+    legacy.processing.delay = 0;
+    legacy.processing.array = true;
+    legacy.processing.rotation = 90;
+    legacy.processing.fit = "fill";
+    legacy.processing.speed = 0.75;
+    const auto saved = legacy.json(temp.path());
+    if (saved["version"].toInt() != 2 || !file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return 17;
+    file.write(QJsonDocument(saved).toJson());
+    file.close();
+    Project copy;
+    if (!load(file.fileName(), copy).isEmpty() || copy.json(temp.path()) != saved)
+        return 18;
+    const auto encoded = copy.output.arguments(true).join(' ');
+    if (!encoded.contains("-b:v 8M -preset slow -g 48 -bf 2 -refs 3 -c:a flac") || encoded.contains("-crf") || copy.output.arguments(false).contains("-c:a"))
+        return 19;
+    p.processing = copy.processing;
+    const auto fx = effect_arguments(c, "library", "assets", p.range(5, 10).processing).join(' ');
+    if (!fx.contains("--texture-cache-array --texture-cache-size 12 --cache-delay 0") || !fx.contains("--time-speed 0.75") || !copy.processing.scale_filter(copy.size).contains("crop=640:360"))
+        return 20;
+    c.history = true;
+    p.processing.history = "off";
+    if (effect_arguments(c, "library", "assets", p.processing).contains("--texture-cache-array") || !effect_arguments(c, "library", "assets").contains("--texture-cache"))
+        return 21;
+    copy.output.parameters = "-i movie.mp4";
+    if (legacy.read_properties(copy.json(temp.path())).isEmpty() || legacy.json(temp.path()) != saved)
+        return 22;
+    copy.output.parameters.clear();
+    copy.output.container = "webm";
+    copy.processing.layers = 65;
+    if (copy.output.validate().isEmpty() || copy.processing.validate().isEmpty())
+        return 23;
+
+    // Optional integration run: ffmpeg, acmxvk, assets, video with audio, silent video, destination, [ONNX YAML].
+    if (argc == 1)
+        return 0;
+    if (argc != 7 && argc != 8)
+        return 7;
+    const QStringList paths = app.arguments();
+    const Tools tools{paths[2], paths[3], paths[1]};
+    Project edit;
+    edit.size = QSize(320, 180);
+    edit.output.container = QFileInfo(paths[6]).suffix().toLower();
+    if (edit.output.container == "mkv") {
+        edit.output.encoder = "ffv1";
+        edit.output.rate = "default";
+        edit.output.audio = "flac";
+        edit.processing.history = "all";
+        edit.processing.array = true;
+        edit.processing.layers = 5;
+    } else if (edit.output.container == "webm") {
+        edit.output.encoder = "libvpx-vp9";
+        edit.output.audio = "libopus";
+        edit.processing.fit = "fill";
+        edit.processing.rotation = 90;
+        edit.processing.flip = true;
+    } else if (edit.output.container == "mov") {
+        edit.output.encoder = "prores_ks";
+        edit.output.pixel = "yuv422p10le";
+        edit.output.rate = "default";
+        edit.output.audio = "pcm_s16le";
+        edit.output.warning = true;
+        edit.processing.flip = true;
+    }
+    edit.library = QDir(tools.assets).filePath("shaders");
+    for (int i : {4, 5}) {
+        Media m;
+        const auto error = read_media(paths[i], m);
+        if (!error.isEmpty()) {
+            std::cerr << error.toStdString();
+            return 8;
+        }
+        edit.media.append(m);
+    }
+    edit.clips.append(Clip{0, 3, 33});
+    edit.split(15);
+    edit.clips[1].shaders << "midi_slider.frag.spv" << "mandala_lotus.comp.spv";
+    if (argc == 8) {
+        edit.clips[1].dnn = "onnx";
+        edit.clips[1].model = paths[7];
+    }
+    edit.clips.append(Clip{1, 0, 15});
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return 9;
+    file.write(QJsonDocument(edit.json(temp.path())).toJson());
+    file.close();
+    QString error = load(file.fileName(), p);
+    if (error.isEmpty() && p.json(temp.path()) != edit.json(temp.path()))
+        return 10;
+    if (error.isEmpty() && render(p, tools, temp.filePath("cancelled." + p.output.container), true, [](int, int, const QString &) {}) != "Cancelled")
+        return 14;
+    if (error.isEmpty())
+        error = render(p, tools, paths[6], false, [](int, int, const QString &line) { std::cout << line.toStdString() << std::endl; });
+    if (!error.isEmpty()) {
+        std::cerr << error.toStdString();
+        return 11;
+    }
+    return 0;
+}

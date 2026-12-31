@@ -134,6 +134,8 @@ set(LAUNCHER_GUI_HEADERS
     shaderlibrary.hpp
     shaderpass.hpp
     syntax.hpp
+    timeline.hpp
+    timeline-editor.hpp
     uniform-reference.hpp
     version_info.hpp
 )
@@ -167,6 +169,10 @@ set(LAUNCHER_GUI_SOURCES
     shaderlibrary.cpp
     shaderpass.cpp
     syntax.cpp
+    timeline.cpp
+    timeline-output.cpp
+    timeline-properties.cpp
+    timeline-editor.cpp
     uniform-reference.cpp
 )
 
@@ -257,6 +263,10 @@ if(BUILD_TESTING)
         target_link_libraries(effect_pack_project_test PRIVATE Qt5::Core)
     endif()
     add_test(NAME effect_pack_project COMMAND effect_pack_project_test)
+    add_executable(acmxvk_timeline_test tests/timeline-test.cpp timeline.cpp timeline-output.cpp media-probe.cpp shader-manifest.cpp)
+    target_include_directories(acmxvk_timeline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(acmxvk_timeline_test PRIVATE Qt${QT_VERSION_MAJOR}::Core ${INTERFACE_FFMPEG_TARGET})
+    add_test(NAME acmxvk_timeline COMMAND acmxvk_timeline_test)
 endif()
 
 target_include_directories(acmx2_interface
