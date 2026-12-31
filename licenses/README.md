@@ -5,7 +5,7 @@
 | Project code, including ACMXVK, acidcam-gpu and MXWrite | [BSD 2-Clause, 2026](project/root.txt) |
 | ACMX2 command-line engine | [BSD 2-Clause, 2024](project/ACMX2.txt) |
 | ACMX2/interface, including midi-map | [GNU GPL version 3](project/interface.txt) |
-| [104 Git-tracked ONNX models](project/models.sha256) in `models/` | [MIT, 2026 Jared Bruni](project/ONNX-MIT.txt) |
+| [105 Git-tracked ONNX models](project/models.sha256) in `models/` | [MIT, 2026 Jared Bruni](project/ONNX-MIT.txt) |
 | Hack Regular 3.003 in `ACMX2/data/font.ttf` and `ACMX2/interface/data/font.ttf` | [MIT and Bitstream Vera notices](third-party/Hack.txt) |
 
 Jared Bruni trained the listed models on his own hardware using his artwork.
