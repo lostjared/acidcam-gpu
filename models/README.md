@@ -13,9 +13,15 @@ The collection includes sketch, comic, color, pattern, and dream-like style
 variants, with names such as `pencil_sketch`, `comicbook`, `neon`, `bubble`,
 `matrix_epoch20`, and `glitch_dream`. Names identify effects or checkpoints;
 they do not mean that, for example, `cat.onnx` is an object detector or
-`words.onnx` is an OCR model. Training datasets, training recipes, and detailed
-per-model provenance are not documented here, so compare the visual output to
-choose a style.
+`words.onnx` is an OCR model. Compare the visual output to choose a style.
+
+## License
+
+Jared Bruni trained the [listed ONNX models](../licenses/project/models.sha256)
+on his own hardware using his artwork. The [MIT License](../licenses/project/ONNX-MIT.txt)
+covers only the Git-tracked `.onnx` files in that manifest. Include the notice
+when redistributing them. Untracked files, PyTorch Deep Dream weights and the
+original artwork are outside this grant.
 
 ## Files and naming
 

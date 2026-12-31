@@ -435,6 +435,8 @@ cd ACMX2
 
 ## License
 
-ACMX is distributed under the [BSD 2-Clause License](LICENSE). Optional
-dependencies, models, shader packs, and NVIDIA components retain their own
-licenses and distribution terms.
+ACMX uses the [BSD 2-Clause License](LICENSE). The [Qt interface and midi-map](ACMX2/interface/LICENSE)
+use GPLv3. The [MIT model license](models/README.md#license) covers only the
+Git-tracked `.onnx` files in the [manifest](licenses/project/models.sha256).
+See [licenses and notices](licenses/README.md) for dependencies, fonts, shader
+packs, and SDK terms.

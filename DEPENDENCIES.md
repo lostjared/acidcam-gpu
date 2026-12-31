@@ -195,11 +195,11 @@ Software-library licensing is not the only consideration:
 - `ACMX2/data/font.ttf` and `ACMX2/interface/data/font.ttf` identify themselves
   as the **Hack** font. Hack is distributed under the MIT License, and portions
   derived from Bitstream Vera retain the Bitstream Vera license and notices.
-- ONNX files under `models/` are optional model data, not BSD-licensed merely
-  because they are present beside this project. The repository does not
-  currently contain model-by-model provenance or license notices. A builder or
-  distributor must establish the source, license, and permitted uses of every
-  model selected or redistributed.
+- Jared Bruni trained the [listed ONNX models](licenses/project/models.sha256)
+  on his own hardware using his artwork. He releases those files under the
+  [MIT License](licenses/project/ONNX-MIT.txt). This grant covers only the
+  Git-tracked `.onnx` files in the manifest. It excludes untracked files,
+  PyTorch Deep Dream weights and the original artwork.
 - Shader packs and model archives downloaded by `podman/Containerfile.arch`
   are external content. Their inclusion in a container does not place them
   under BSD-2-Clause; their own licenses and notices must be reviewed before
@@ -210,6 +210,7 @@ Software-library licensing is not the only consideration:
 
 ## Primary license references
 
+- [Collected licenses and third-party notices](licenses/README.md)
 - [Project BSD 2-Clause license](LICENSE)
 - [ACMX2 interface GPLv3 license](ACMX2/interface/LICENSE)
 - [libmx2 license and repository](https://github.com/lostjared/libmx2)
