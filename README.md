@@ -18,6 +18,10 @@ The repository name, `acidcam-gpu`, is historical. The current application is
 **ACMX**, and the shared interface and ACMXVK backend are version **2.142.0**.
 The established ACMX2 engine retains its own backend version, **2.101.1**.
 
+Open [the illustrated ACMXVK guide](ACMXVK/guide/README.md) for build
+instructions, a tour of the live launcher and timeline editor, and a
+first video project with a sample shader. The guide works offline.
+
 ## Photosensitivity Mitigation
 
 ACMXVK now includes an optional built-in **Photosensitivity Mitigation** stage for visually intense shader chains.

@@ -2,6 +2,10 @@
 
 Current ACMX project version: **2.142.0**.
 
+For a visual walkthrough, open [the ACMXVK guide](guide/README.md).
+It includes build commands, an interactive screenshot tour, a first edit
+and a shader you can compile and render.
+
 ACMXVK is an in-progress Vulkan port of the ACMX2 real-time video shader
 engine. The goal is to preserve ACMX2's workflow and behavior while replacing
 the MX2/OpenGL rendering path with the installed
