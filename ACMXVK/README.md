@@ -167,6 +167,28 @@ Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
 
+### Autosave and crash recovery
+
+Timeline Editor starts a background autosave about two seconds after an
+edit, including undo and redo. The footer shows when the last copy was
+written. Autosave keeps one recovery copy per active timeline in the
+`timeline-recovery` folder under the application's local data directory.
+Hover over the autosave time to see the path. Use **Save** to keep a
+permanent `.acmxtimeline` project.
+
+After an interruption, open **Project > Timeline Editor** and select a
+dated copy. **Recover** restores the last completed autosave and its
+playhead position. The recovered timeline opens as an unsaved project,
+so **Save** asks for a destination. **Later** leaves the copies available
+through **Recover...** on the toolbar. **Discard copy...** removes the
+selected copy after confirmation.
+
+Saving or deliberately discarding your edits clears the active recovery
+copy. Autosaves reference the original media files. If a file is missing,
+the editor keeps the copy so you can restore the media and try again.
+Changes since the last completed autosave and undo history are not
+recovered.
+
 ### Trimming and snapping
 
 Hover just inside the left or right edge of a clip until the horizontal

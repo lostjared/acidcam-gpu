@@ -1,6 +1,7 @@
 #include "timeline-beats.hpp"
 #include "timeline-preview.hpp"
 #include "timeline-random.hpp"
+#include "timeline-recovery.hpp"
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
@@ -196,6 +197,58 @@ static bool write_video(const QString &path) {
     }
     source.close();
     return true;
+}
+
+static bool test_recovery() {
+    QTemporaryDir temp;
+    Project p;
+    Media media;
+    const auto path = temp.filePath("source.y4m");
+    if (!write_video(path) || !read_media(path, media).isEmpty())
+        return false;
+    p.media.append(media);
+    p.clips = {{0, 0, 6, {"a.frag.spv"}}};
+    p.library = temp.filePath("library");
+    p.clips[0].animation.curves["strength"] = {{0, 0}, {5, 1}};
+    p.beat_markers = {1, 4};
+    const auto original = temp.filePath("original.acmxtimeline");
+    const auto id = QUuid::createUuid();
+    const auto folder = temp.filePath("recovery");
+    const auto offered = [&] {
+        for (const auto &copy : Recovery::pending(folder))
+            if (copy.id == id)
+                return true;
+        return false;
+    };
+    {
+        Recovery draft(id, folder);
+        if (!draft.locked() || !draft.write(p, 1, {}).isEmpty() || offered())
+            return false;
+        Recovery other(id, folder);
+        if (other.locked() || other.discard().isEmpty() || other.write(p, 2, original).isEmpty())
+            return false;
+        p.clips[0].mute = true;
+        if (!draft.write(p, 4, original).isEmpty() || QFileInfo::exists(original))
+            return false;
+    }
+    if (!offered())
+        return false;
+    Recovery draft(id, folder);
+    Project restored;
+    int frame = 0;
+    QString source;
+    if (!draft.restore(restored, frame, source).isEmpty() || frame != 4 || source != original ||
+        restored.json(temp.path()) != p.json(temp.path()) || offered())
+        return false;
+    // Failed recovery must keep the last copy and leave the editor untouched.
+    p.media[0].path = temp.filePath("missing.y4m");
+    if (!draft.write(p, 0, {}).isEmpty() || draft.restore(restored, frame, source).isEmpty() ||
+        frame != 4 || source != original || restored.media.first().path != path || !QFileInfo::exists(draft.path))
+        return false;
+    if (!draft.write(Project{}, 55, {}).isEmpty() || !draft.restore(restored, frame, source).isEmpty() ||
+        frame != 0 || !source.isEmpty() || !restored.clips.isEmpty())
+        return false;
+    return draft.discard().isEmpty() && !QFileInfo::exists(draft.path) && !QFileInfo::exists(original);
 }
 
 static bool test_trim() {
@@ -1079,6 +1132,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_recovery())
+        return 52;
     if (!test_trim())
         return 51;
     if (!test_performance())

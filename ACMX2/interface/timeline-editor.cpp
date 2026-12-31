@@ -4,11 +4,13 @@
 #include "timeline-automation.hpp"
 #include "timeline-playback.hpp"
 #include "timeline-preview.hpp"
+#include "timeline-recovery.hpp"
 #include "timeline-waveform.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <optional>
 
 namespace acmxvk::timeline {
@@ -866,9 +868,9 @@ namespace acmxvk::timeline {
 
         class Editor : public QDialog {
           public:
-            Editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &chain);
-            void open(const QString &recording = {});
+            Editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &chain, const QString &performance);
             ~Editor() override {
+                finish_autosave();
                 cancelled = true;
                 worker.waitForFinished();
                 stop_monitor();
@@ -885,6 +887,11 @@ namespace acmxvk::timeline {
             QVector<State> undo_stack, redo_stack;
             QString filename;
             bool dirty = false;
+            QString recovered_from;
+            std::unique_ptr<Recovery> draft;
+            QTimer autosave_timer;
+            QFutureWatcher<QString> *writer = nullptr;
+            QLabel *draft_status = new QLabel;
             bool updating = false;
             Tracks *tracks = new Tracks(project);
             LaneScroll *scroll = new LaneScroll;
@@ -984,6 +991,12 @@ namespace acmxvk::timeline {
             void export_project();
             void start_job(const Project &job, const QString &destination, bool preview);
             void preview_finished(const QString &error);
+            void mark_dirty();
+            void autosave();
+            void finish_autosave();
+            void clear_draft();
+            bool recover(bool startup);
+            void open(const QString &recording = {});
             bool save(bool choose);
             bool confirm();
             void reject() override;
@@ -992,7 +1005,7 @@ namespace acmxvk::timeline {
             void dropEvent(QDropEvent *event) override;
         };
 
-        Editor::Editor(QWidget *parent, Tools config, const QString &library, const QString &video, const QStringList &current) : QDialog(parent, Qt::Window), tools(config), session(current) {
+        Editor::Editor(QWidget *parent, Tools config, const QString &library, const QString &video, const QStringList &current, const QString &performance) : QDialog(parent, Qt::Window), tools(config), session(current) {
             setWindowFlags(windowFlags() | Qt::WindowMaximizeButtonHint);
             const auto *screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
             resize(QSize(1320, 840).boundedTo(screen->availableGeometry().size() - QSize(32, 64)));
@@ -1033,6 +1046,7 @@ namespace acmxvk::timeline {
                 [this] {
                     if (!confirm())
                         return;
+                    clear_draft();
                     Project empty;
                     empty.library = project.library;
                     state = {empty, 0};
@@ -1046,6 +1060,7 @@ namespace acmxvk::timeline {
             button(top, "Open", [this] { open(); }, QKeySequence::Open)->setToolTip("Open a timeline or a live take from Run > Record performance...");
             button(top, "Save", [this] { save(false); }, QKeySequence::Save);
             button(top, "Save as", [this] { save(true); }, QKeySequence::SaveAs);
+            button(top, "Recover...", [this] { recover(false); })->setToolTip("Restore an unsaved timeline from an interrupted session.");
             undo = button(top, "Undo", [this] { restore(undo_stack, redo_stack); }, QKeySequence::Undo);
             redo = button(top, "Redo", [this] { restore(redo_stack, undo_stack); }, QKeySequence::Redo);
             top->addStretch();
@@ -1603,6 +1618,9 @@ namespace acmxvk::timeline {
             lanes->addWidget(scroll);
             auto *footer = row(layout);
             footer->addWidget(status, 1);
+            footer->addWidget(draft_status);
+            autosave_timer.setSingleShot(true);
+            connect(&autosave_timer, &QTimer::timeout, this, &Editor::autosave);
             footer->addWidget(progress);
             progress->setFixedWidth(200);
             progress->hide();
@@ -1714,8 +1732,13 @@ namespace acmxvk::timeline {
             });
             load_library();
             refresh();
-            if (!video.isEmpty() && QFileInfo(video).isFile())
-                add_media({video});
+            if (!performance.isEmpty())
+                open(performance);
+            else
+                QTimer::singleShot(0, this, [this, video] {
+                    if (!recover(true) && !video.isEmpty() && QFileInfo(video).isFile())
+                        add_media({video});
+                });
         }
 
         void Editor::next_thumbnail() {
@@ -1738,7 +1761,7 @@ namespace acmxvk::timeline {
                 undo_stack.removeFirst();
             undo_stack.append(state);
             redo_stack.clear();
-            dirty = true;
+            mark_dirty();
         }
 
         void Editor::restore(QVector<State> &from, QVector<State> &to) {
@@ -1749,7 +1772,7 @@ namespace acmxvk::timeline {
             state = from.takeLast();
             if (library != project.library)
                 load_library();
-            dirty = true;
+            mark_dirty();
             refresh();
             status->setText(&from == &undo_stack ? "Edit undone." : "Edit restored.");
         }
@@ -2357,6 +2380,154 @@ namespace acmxvk::timeline {
             watch->setFuture(worker);
         }
 
+        void Editor::mark_dirty() {
+            dirty = true;
+            // Start on the first edit in a burst. Continuous adjustments must
+            // not keep postponing the next recovery copy.
+            if (!autosave_timer.isActive() || autosave_timer.remainingTime() > 2000)
+                autosave_timer.start(2000);
+            draft_status->setText("Autosave pending");
+        }
+
+        void Editor::autosave() {
+            if (!dirty)
+                return;
+            if (writer) {
+                autosave_timer.start(500);
+                return;
+            }
+            if (!draft || !draft->locked())
+                draft = std::make_unique<Recovery>();
+            auto *file = draft.get();
+            draft_status->setText("Autosaving...");
+            draft_status->setToolTip(QDir::toNativeSeparators(file->path));
+            writer = new QFutureWatcher<QString>(this);
+            connect(writer, &QFutureWatcher<QString>::finished, this, [this] {
+                const auto error = writer->result();
+                writer->deleteLater();
+                writer = nullptr;
+                if (!error.isEmpty()) {
+                    draft_status->setText("Autosave failed");
+                    draft_status->setToolTip(error);
+                    console->append("Autosave failed for " + draft->path + "\n" + error);
+                    if (!autosave_timer.isActive())
+                        autosave_timer.start(30000);
+                } else if (!autosave_timer.isActive()) {
+                    draft_status->setText("Autosaved " + QTime::currentTime().toString("HH:mm:ss"));
+                }
+            });
+            const QString source = filename.isEmpty() ? recovered_from : filename;
+            writer->setFuture(QtConcurrent::run([file, copy = state, source] {
+                return file->write(copy.project, copy.frame, source);
+            }));
+        }
+
+        void Editor::finish_autosave() {
+            autosave_timer.stop();
+            if (writer) {
+                writer->disconnect(this);
+                writer->waitForFinished();
+                delete writer;
+                writer = nullptr;
+            }
+        }
+
+        void Editor::clear_draft() {
+            // Never allow a finishing background write to recreate a draft
+            // after Save, Discard or a successful project replacement.
+            finish_autosave();
+            if (draft && draft->locked()) {
+                if (const auto error = draft->discard(); !error.isEmpty())
+                    console->append("Could not remove recovery copy " + draft->path + "\n" + error);
+            }
+            draft.reset();
+            recovered_from.clear();
+            draft_status->clear();
+            draft_status->setToolTip({});
+        }
+
+        bool Editor::recover(bool startup) {
+            const auto copies = Recovery::pending();
+            if (copies.isEmpty()) {
+                if (!startup)
+                    status->setText("No recovery copies from interrupted sessions.");
+                return false;
+            }
+            stop_monitor();
+            QDialog dialog(this);
+            dialog.setWindowTitle("Recover timeline");
+            dialog.resize(610, 280);
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *help = new QLabel("Recover opens an unsaved copy and leaves the original project unchanged. Choose Later to keep editing and use Recover from the toolbar when ready.");
+            help->setWordWrap(true);
+            layout->addWidget(help);
+            auto *list = new QListWidget;
+            list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            for (const auto &copy : copies) {
+                auto *item = new QListWidgetItem(copy.label, list);
+                item->setToolTip(copy.source.isEmpty() ? copy.label : QDir::toNativeSeparators(copy.source));
+                item->setData(Qt::UserRole, copy.id);
+            }
+            list->setCurrentRow(0);
+            list->setTextElideMode(Qt::ElideMiddle);
+            layout->addWidget(list, 1);
+            auto *buttons = new QDialogButtonBox;
+            auto *remove = buttons->addButton("Discard copy...", QDialogButtonBox::DestructiveRole);
+            auto *later = buttons->addButton("Later", QDialogButtonBox::RejectRole);
+            auto *restore = buttons->addButton("Recover", QDialogButtonBox::AcceptRole);
+            restore->setDefault(true);
+            layout->addWidget(buttons);
+            connect(later, &QPushButton::clicked, &dialog, &QDialog::reject);
+            connect(remove, &QPushButton::clicked, &dialog, [&] {
+                auto *item = list->currentItem();
+                if (!item || QMessageBox::question(&dialog, "Discard recovery copy", "Permanently discard this recovery copy?\n\n" + item->text(),
+                                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                    return;
+                Recovery selected(item->data(Qt::UserRole).toUuid());
+                if (const auto error = selected.discard(); !error.isEmpty()) {
+                    QMessageBox::warning(&dialog, "Discard recovery copy", error);
+                    return;
+                }
+                delete list->takeItem(list->currentRow());
+                if (!list->count())
+                    dialog.reject();
+            });
+            State restored;
+            QString source;
+            std::unique_ptr<Recovery> selected;
+            const auto recover_copy = [&] {
+                if (!list->currentItem())
+                    return;
+                auto file = std::make_unique<Recovery>(list->currentItem()->data(Qt::UserRole).toUuid());
+                const auto issue = file->restore(restored.project, restored.frame, source);
+                if (!issue.isEmpty()) {
+                    QMessageBox::warning(&dialog, "Cannot recover timeline", issue + "\n\nThe recovery copy has been kept.\n" + file->path);
+                    return;
+                }
+                selected = std::move(file);
+                dialog.accept();
+            };
+            connect(restore, &QPushButton::clicked, &dialog, recover_copy);
+            connect(list, &QListWidget::itemDoubleClicked, &dialog, recover_copy);
+            if (dialog.exec() != QDialog::Accepted || !selected || !confirm())
+                return false;
+            clear_draft();
+            draft = std::move(selected);
+            recovered_from = source;
+            state = std::move(restored);
+            filename.clear();
+            dirty = true;
+            undo_stack.clear();
+            redo_stack.clear();
+            load_library();
+            refresh();
+            draft_status->setText("Recovered");
+            draft_status->setToolTip(draft->path);
+            status->setText("Recovered unsaved edits. Use Save to choose a project file.");
+            console->append("Recovered " + draft->path + (source.isEmpty() ? QString() : "\nOriginal project: " + source));
+            return true;
+        }
+
         bool Editor::save(bool choose) {
             QString path = filename;
             if (choose || path.isEmpty()) {
@@ -2373,6 +2544,7 @@ namespace acmxvk::timeline {
                 return false;
             }
             filename = path;
+            clear_draft();
             dirty = false;
             refresh();
             return true;
@@ -2401,9 +2573,12 @@ namespace acmxvk::timeline {
                 QMessageBox::warning(this, "Open timeline", error);
                 return;
             }
+            clear_draft();
             state = {edit, 0};
             filename = take ? QString() : path;
-            dirty = take;
+            dirty = false;
+            if (take)
+                mark_dirty();
             undo_stack.clear();
             redo_stack.clear();
             load_library();
@@ -2421,8 +2596,10 @@ namespace acmxvk::timeline {
                 cancel->click();
                 return;
             }
-            if (confirm())
+            if (confirm()) {
+                clear_draft();
                 QDialog::reject();
+            }
         }
 
         bool Editor::eventFilter(QObject *watched, QEvent *event) {
@@ -2457,9 +2634,7 @@ namespace acmxvk::timeline {
             if (tools.ffmpeg.isEmpty())
                 tools.ffmpeg = QStandardPaths::findExecutable("ffmpeg", paths);
         }
-        Editor editor(parent, tools, library, performance.isEmpty() ? video : QString(), session_chain);
-        if (!performance.isEmpty())
-            editor.open(performance);
+        Editor editor(parent, tools, library, video, session_chain, performance);
         editor.exec();
     }
 } // namespace acmxvk::timeline

@@ -32,7 +32,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 ## Editing, project management and export
 
 - [x] **Drag-to-trim and snapping** — Drag clip edges and snap to adjacent clips or markers.
-- [ ] **Autosave and crash recovery** — Restore unsaved edits after interruption.
+- [x] **Autosave and crash recovery** — Restore unsaved edits after interruption.
 - [ ] **Missing media and relinking** — Locate missing assets and reconnect them without losing edits.
 - [ ] **Markers and named regions** — Mark points and label ranges of the edit.
 - [ ] **Render selected region** — Export an in/out range without changing the project.
