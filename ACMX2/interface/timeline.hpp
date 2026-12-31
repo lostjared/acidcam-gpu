@@ -281,6 +281,7 @@ namespace acmxvk::timeline {
     QStringList mix_audio(const Project &project, int first, int count, int analysis_lane = 0);
     QString audio_filter(int skip, int length, int fps);
     QString load(const QString &path, Project &result);
+    QString import_performance(const QString &path, Project &result, QString &notice);
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});
     using Progress = std::function<void(int, int, const QString &)>;
     using ToolLog = std::function<void(const QString &)>;

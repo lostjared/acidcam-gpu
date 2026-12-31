@@ -698,6 +698,7 @@ namespace acmxvk::timeline {
         class Editor : public QDialog {
           public:
             Editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &chain);
+            void open(const QString &recording = {});
             ~Editor() override {
                 cancelled = true;
                 worker.waitForFinished();
@@ -816,7 +817,6 @@ namespace acmxvk::timeline {
             void preview_finished(const QString &error);
             bool save(bool choose);
             bool confirm();
-            void open();
             void reject() override;
             bool eventFilter(QObject *watched, QEvent *event) override;
             void dragEnterEvent(QDragEnterEvent *event) override;
@@ -874,7 +874,7 @@ namespace acmxvk::timeline {
                     refresh();
                 },
                 QKeySequence::New);
-            button(top, "Open", [this] { open(); }, QKeySequence::Open);
+            button(top, "Open", [this] { open(); }, QKeySequence::Open)->setToolTip("Open a timeline or a live take from Run > Record performance...");
             button(top, "Save", [this] { save(false); }, QKeySequence::Save);
             button(top, "Save as", [this] { save(true); }, QKeySequence::SaveAs);
             undo = button(top, "Undo", [this] { restore(undo_stack, redo_stack); }, QKeySequence::Undo);
@@ -2208,23 +2208,30 @@ namespace acmxvk::timeline {
             return answer == QMessageBox::Discard || (answer == QMessageBox::Save && save(false));
         }
 
-        void Editor::open() {
-            const QString path = QFileDialog::getOpenFileName(this, "Open timeline", filename, "ACMXVK timeline (*.acmxtimeline)");
+        void Editor::open(const QString &recording) {
+            const QString path = recording.isEmpty() ? QFileDialog::getOpenFileName(this, "Open timeline or performance", filename,
+                "Timelines and performances (*.acmxtimeline *.acmxperformance);;Recorded performances (*.acmxperformance)") : recording;
             if (path.isEmpty() || !confirm())
                 return;
             Project edit;
-            const QString error = load(path, edit);
+            const bool take = path.endsWith(".acmxperformance", Qt::CaseInsensitive);
+            QString notice;
+            const QString error = take ? import_performance(path, edit, notice) : load(path, edit);
             if (!error.isEmpty()) {
                 QMessageBox::warning(this, "Open timeline", error);
                 return;
             }
             state = {edit, 0};
-            filename = path;
-            dirty = false;
+            filename = take ? QString() : path;
+            dirty = take;
             undo_stack.clear();
             redo_stack.clear();
             load_library();
             refresh();
+            if (take) {
+                status->setText(notice);
+                console->append(path + "\n" + notice);
+            }
         }
 
         void Editor::reject() {
@@ -2257,7 +2264,7 @@ namespace acmxvk::timeline {
         }
     } // namespace
 
-    void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain) {
+    void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain, const QString &performance) {
         tools.ffmpeg = QSettings("LostSideDead", "acmx2").value("timeline/ffmpeg").toString();
         if (tools.ffmpeg.isEmpty()) {
             QStringList paths{QCoreApplication::applicationDirPath()};
@@ -2268,7 +2275,9 @@ namespace acmxvk::timeline {
             if (tools.ffmpeg.isEmpty())
                 tools.ffmpeg = QStandardPaths::findExecutable("ffmpeg", paths);
         }
-        Editor editor(parent, tools, library, video, session_chain);
+        Editor editor(parent, tools, library, performance.isEmpty() ? video : QString(), session_chain);
+        if (!performance.isEmpty())
+            editor.open(performance);
         editor.exec();
     }
 } // namespace acmxvk::timeline

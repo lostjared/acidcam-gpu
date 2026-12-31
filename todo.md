@@ -27,7 +27,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Compositing and blending** — Control track opacity and blend modes.
 - [x] **Effect adjustment layers** — Apply effects to multiple clips on underlying tracks.
 - [x] **Masks and transparency** — Limit effects and compositing to selected regions.
-- [ ] **Live performance recording** — Capture shader changes, MIDI movements and uniform adjustments as editable timeline events.
+- [x] **Live performance recording** — Capture shader changes, MIDI movements and uniform adjustments as editable timeline events.
 
 ## Editing, project management and export
 

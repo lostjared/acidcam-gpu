@@ -84,6 +84,7 @@ namespace acmxvk {
         input::validate_string(options.compute_shader, input::StringKind::Path, "--compute", true);
         input::validate_string(options.shader_file, input::StringKind::Path, "--shader-file", true);
         input::validate_string(options.timeline_keyframes, input::StringKind::Path, "--timeline-keyframes", true);
+        input::validate_string(options.record_performance, input::StringKind::Path, "--record-performance", true);
         input::validate_string(options.model_file, input::StringKind::Path, "--model", true);
         input::validate_string(options.stable_diffusion_model, input::StringKind::Path, "--sd-model", true);
         input::validate_string(options.stable_diffusion_upscale_model, input::StringKind::Path, "--upscale-model", true);
@@ -909,6 +910,10 @@ namespace acmxvk {
                 option_handled = true;
                 options.shader_file = optionValue(index, argc, argv, option);
             }
+            if (option == "--record-performance") {
+                option_handled = true;
+                options.record_performance = optionValue(index, argc, argv, option);
+            }
             if (option == "--timeline-keyframes") {
                 option_handled = true;
                 options.timeline_keyframes = optionValue(index, argc, argv, option);
@@ -1416,6 +1421,9 @@ namespace acmxvk {
 
         validateOptionStrings(options);
         applyResourceDefaults(options);
+        if (!options.record_performance.empty() && (options.input_file.empty() || options.shader_directory.empty() || options.repeat ||
+                                                    fs::path(options.record_performance).extension() != ".acmxperformance"))
+            throw std::runtime_error("--record-performance requires a new .acmxperformance file, --input and --shaders without --repeat");
         if (!options.timeline_keyframes.empty() && (!options.headless || options.input_file.empty() || !options.constant_frame_rate || options.use_source_fps))
             throw std::runtime_error("--timeline-keyframes requires headless constant-frame-rate video input without --use-source-fps");
 
@@ -1757,6 +1765,7 @@ namespace acmxvk {
                << "  -H, --shader-index <index>  Initial library shader index\n"
                << "      --shader-file <name>    Initial library shader filename\n"
                << "      --uniform <name=value>  Override a library.json custom float\n"
+               << "      --record-performance <file.acmxperformance>  Capture video shader and uniform changes for Timeline Editor\n"
                << "      --timeline-keyframes <file>  Apply per-frame parameters from a timeline render job\n\n"
                << "      --photosensitivity-mitigation  Append built-in final mitigation compute pass\n"
                << "      --photosensitivity-mitigation-strength <0..1>  Strength (default 0.45)\n\n"

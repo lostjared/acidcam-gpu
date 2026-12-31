@@ -198,6 +198,59 @@ static bool write_video(const QString &path) {
     return true;
 }
 
+static bool test_performance() {
+    QTemporaryDir temp;
+    if (!write_video(temp.filePath("source.y4m")))
+        return false;
+    QFile manifest(temp.filePath("library.json"));
+    if (!manifest.open(QIODevice::WriteOnly))
+        return false;
+    manifest.write(R"({"version":1,"backend":"acmxvk","library_type":"runtime","shaders":["a.frag.spv","b.comp.spv"],"custom_uniforms":{"slider1":{"value":0.5}}})");
+    manifest.close();
+    QFile take(temp.filePath("set.acmxperformance"));
+    Project p;
+    QString notice;
+    const auto read = [&](const QByteArray &events) {
+        if (!take.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        take.write(R"({"format":"acmxvk-performance","version":1,"fps":30,"library":".","video":"source.y4m","history":true})");
+        take.write("\n");
+        take.write(events);
+        take.close();
+        return import_performance(take.fileName(), p, notice).isEmpty();
+    };
+    const QByteArray events = R"({"frame":0,"shaders":["a.frag.spv"],"uniforms":{"slider1":0.5},"speed":1}
+{"frame":1}
+{"frame":2,"shaders":["a.frag.spv"],"uniforms":{"slider1":0.75},"speed":2,"sensitivity":1.5}
+{"frame":3,"shaders":[],"uniforms":{},"speed":1}
+{"frame":3,"shaders":["b.comp.spv","a.frag.spv"],"uniforms":{"slider1":0.25},"speed":2}
+{"frame":4}
+{"frame":5,"shaders":[],"uniforms":{},"speed":1}
+)";
+    if (!read(events) || p.frames() != 6 || p.clips.size() != 3 || !p.clips[0].history || p.clips[0].out != 3 ||
+        p.clips[1].in != 3 || p.clips[1].out != 5 || p.clips[1].shaders != QStringList{"b.comp.spv", "a.frag.spv"} || p.clips[2].processed())
+        return false;
+    const auto &keys = p.clips[0].animation.curves;
+    if (keys.value("uniform.slider1") != Curve{{0, 0.5}, {1, 0.5}, {2, 0.75}} || keys.value("speed") != Curve{{0, 1}, {1, 1}, {2, 2}} ||
+        keys.value("sensitivity") != Curve{{0, 1}, {1, 1}, {2, 1.5}} || p.clips[1].animation.curves.value("uniform.slider1") != Curve{{0, 0.25}})
+        return false;
+    const auto saved = p.json(temp.path());
+    QFile project(temp.filePath("set.acmxtimeline"));
+    if (!project.open(QIODevice::WriteOnly))
+        return false;
+    project.write(QJsonDocument(saved).toJson());
+    project.close();
+    Project restored;
+    if (!load(project.fileName(), restored).isEmpty() || restored.json(temp.path()) != saved)
+        return false;
+    if (read(events + "{\"frame\":1}\n") || read("{\"frame\":0}\n") || read(events + "bad\n") || p.json(temp.path()) != saved)
+        return false;
+    if (!read(events.left(events.indexOf("{\"frame\":3")) + "{\"fr") || p.frames() != 3 || !notice.contains("incomplete"))
+        return false;
+    return !read(R"({"frame":0,"shaders":["a.frag.spv"],"uniforms":{"slider1":9},"speed":1}
+)");
+}
+
 static bool test_masks() {
     RegionMask left{"rectangle", 0, 0, 500, 1000};
     const auto raw = left.matte({8, 4});
@@ -953,6 +1006,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_performance())
+        return 50;
     if (!test_masks())
         return 49;
     if (!test_adjustments())

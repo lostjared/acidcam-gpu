@@ -184,6 +184,7 @@ namespace acmxvk {
         std::string compute_shader;
         std::string shader_file;
         std::string timeline_keyframes;
+        std::string record_performance;
         std::string build_manifest;
         std::string effect_pack_build_manifest;
         std::string build_directory;

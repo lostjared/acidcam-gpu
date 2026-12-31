@@ -36,6 +36,7 @@
 #include "app/options.hpp"
 #include "app/output_paths.hpp"
 #include "app/playlist.hpp"
+#include "app/performance_recorder.hpp"
 #include "app/timeline_keyframes.hpp"
 #include "app/resource_paths.hpp"
 #include "app/shader_library.hpp"
@@ -116,6 +117,7 @@ namespace acmxvk {
 
         Options options;
         TimelineKeyframes keyframes;
+        PerformanceRecorder performance;
         SourceKind source_kind = SourceKind::Camera;
         mxvk::VK_Capture capture;
         LatestCameraFrame latest_camera_frame;

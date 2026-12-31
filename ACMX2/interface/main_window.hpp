@@ -205,7 +205,9 @@ class MainWindow : public QMainWindow {
     DeepDreamConfiguration regular_deep_dream_configuration() const;
     /// @brief Return whether the active backend can be launched.
     bool backend_launch_available() const;
-    enum class PendingAcmxvkAction { None, RunSelected, RunAll, CopyCommand };
+    enum class PendingAcmxvkAction { None, RunSelected, RunAll, RecordPerformance, CopyCommand };
+    void launchAll(bool record_performance);
+    void openTimeline(const QString &performance = {});
     enum class AcmxvkBuildMode { Strict, Fix, Prune };
     /// @brief Offer to rebuild a stale or incomplete ACMXVK source library.
     void prompt_acmxvk_rebuild(const QString &reason, PendingAcmxvkAction resume_action);
@@ -235,6 +237,8 @@ class MainWindow : public QMainWindow {
     QAction *libraryBuilderAction = nullptr;
     QAction *effectPacksAction = nullptr;
     QAction *timelineAction = nullptr;
+    QAction *recordPerformanceAction = nullptr;
+    QString performancePath;
     EffectPackBrowser *effectPackBrowser = nullptr;
     DeepDreamConfiguration active_effect_pack_dream;
     QAction *helpMenu_about = nullptr;

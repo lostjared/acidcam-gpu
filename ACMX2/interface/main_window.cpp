@@ -1218,6 +1218,8 @@ void MainWindow::initControls() {
     process = new QProcess(this);
     auto updateShaderMenuState = [this](QProcess::ProcessState state) {
         const bool running = (state == QProcess::Running);
+        if (recordPerformanceAction)
+            recordPerformanceAction->setEnabled(state == QProcess::NotRunning);
         if (backendMenu)
             backendMenu->setEnabled(!running);
         if (listMenu_new) {
@@ -1408,6 +1410,8 @@ void MainWindow::initControls() {
                         runSelected();
                     } else if (resume_action == PendingAcmxvkAction::RunAll) {
                         runAll();
+                    } else if (resume_action == PendingAcmxvkAction::RecordPerformance) {
+                        launchAll(true);
                     } else if (resume_action == PendingAcmxvkAction::CopyCommand) {
                         copyCommand();
                     }
@@ -1415,6 +1419,19 @@ void MainWindow::initControls() {
             }
         }
 
+        if (!performancePath.isEmpty()) {
+            const QString take = performancePath;
+            performancePath.clear();
+            QTimer::singleShot(0, this, [this, take] {
+                if (!QFileInfo(take).size()) {
+                    QMessageBox::warning(this, tr("Record performance"), tr("No performance was recorded. Check the log and use an ACMXVK build with performance recording support."));
+                    return;
+                }
+                Log(tr("Performance saved to %1").arg(take.toHtmlEscaped()));
+                if (QMessageBox::question(this, tr("Performance recorded"), tr("Open the recorded performance in Timeline Editor?\n\n%1").arg(take)) == QMessageBox::Yes)
+                    openTimeline(take);
+            });
+        }
         // Optional post-process: convert the produced HLG HDR file
         // to HDR10 via ffmpeg and stream its output to the log.
         if (!finishedBuildProcess && convert_to_hdr10 && exitCode == 0 && !output_file.isEmpty() && QFileInfo::exists(output_file)) {
@@ -1455,34 +1472,7 @@ void MainWindow::initControls() {
     fileMenu = menuBarPtr->addMenu(tr("File"));
     projectMenu = menuBarPtr->addMenu(tr("Project"));
     timelineAction = projectMenu->addAction(tr("Timeline Editor..."));
-    connect(timelineAction, &QAction::triggered, this, [this] {
-        if (active_backend != acmx2::Backend::Acmxvk)
-            return;
-        QString exe = executable_path.isEmpty() ? acmx2::default_backend_executable(active_backend) : executable_path;
-#ifdef BUILD_BUNDLE
-        exe = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Helpers/acmxvk");
-#endif
-        if (QFileInfo(exe).isRelative()) {
-            const QString local = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(exe);
-            exe = QFileInfo(local).isExecutable() ? local : QStandardPaths::findExecutable(exe);
-        }
-        const QString assets = resolve_backend_assets_path(active_backend, exe, shader_path);
-        QString library, error;
-        QStringList chain;
-        if (!shader_path.isEmpty() && resolve_acmxvk_runtime_library(shader_path, library, error)) {
-            if (shader_pass_enabled) {
-                for (const auto &pass : shader_pass_names)
-                    chain << acmxvk_runtime_shader_name(pass);
-            }
-            if (currentShaderRow() >= 0)
-                chain << acmxvk_runtime_shader_name(currentShaderName());
-        } else {
-            library = QDir(assets).filePath("shaders");
-            if (!error.isEmpty())
-                Log(error);
-        }
-        acmxvk::timeline::open_editor(this, {exe, assets, {}, deep_dream_available}, library, video_file, chain);
-    });
+    connect(timelineAction, &QAction::triggered, this, [this] { openTimeline(); });
     cameraMenu = menuBarPtr->addMenu(tr("Session"));
     backendMenu = menuBarPtr->addMenu(tr("Backend"));
     playbackMenu = menuBarPtr->addMenu(tr("Playback"));
@@ -1593,6 +1583,9 @@ void MainWindow::initControls() {
     runMenu_all->setShortcut(QKeySequence("Ctrl+E"));
     connect(runMenu_all, &QAction::triggered, this, &MainWindow::runAll);
     runMenu->addAction(runMenu_all);
+    recordPerformanceAction = runMenu->addAction(tr("Record performance..."));
+    recordPerformanceAction->setToolTip(tr("Run one video pass and capture shader switches, mapped MIDI controls and uniform changes for Timeline Editor."));
+    connect(recordPerformanceAction, &QAction::triggered, this, [this] { launchAll(true); });
     runMenu->addSeparator();
     runMenu_copyCommand = new QAction(tr("Edit Command"), this);
     runMenu_copyCommand->setShortcut(QKeySequence("Ctrl+Shift+C"));
@@ -4178,6 +4171,8 @@ void MainWindow::update_backend_ui() {
         projectMenu->setEnabled(active_backend == acmx2::Backend::Acmxvk);
     if (timelineAction)
         timelineAction->setVisible(active_backend == acmx2::Backend::Acmxvk);
+    if (recordPerformanceAction)
+        recordPerformanceAction->setVisible(active_backend == acmx2::Backend::Acmxvk);
     if (effectPacksAction)
         effectPacksAction->setVisible(active_backend == acmx2::Backend::Acmxvk);
     if (photosensitivityMitigationAction)
@@ -6945,7 +6940,42 @@ void MainWindow::runHdr10Conversion() {
     play_stop->setEnabled(true);
 }
 
-void MainWindow::runAll() {
+void MainWindow::openTimeline(const QString &performance) {
+    if (active_backend != acmx2::Backend::Acmxvk)
+        return;
+    QString exe = executable_path.isEmpty() ? acmx2::default_backend_executable(active_backend) : executable_path;
+#ifdef BUILD_BUNDLE
+    exe = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath("../Helpers/acmxvk");
+#endif
+    if (QFileInfo(exe).isRelative()) {
+        const QString local = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(exe);
+        exe = QFileInfo(local).isExecutable() ? local : QStandardPaths::findExecutable(exe);
+    }
+    const QString assets = resolve_backend_assets_path(active_backend, exe, shader_path);
+    QString library, error;
+    QStringList chain;
+    if (!shader_path.isEmpty() && resolve_acmxvk_runtime_library(shader_path, library, error)) {
+        if (shader_pass_enabled) {
+            for (const auto &pass : shader_pass_names)
+                chain << acmxvk_runtime_shader_name(pass);
+        }
+        if (currentShaderRow() >= 0)
+            chain << acmxvk_runtime_shader_name(currentShaderName());
+    } else {
+        library = QDir(assets).filePath("shaders");
+        if (!error.isEmpty())
+            Log(error);
+    }
+    acmxvk::timeline::open_editor(this, {exe, assets, {}, deep_dream_available}, library, video_file, chain, performance);
+}
+
+void MainWindow::runAll() { launchAll(false); }
+
+void MainWindow::launchAll(bool record_performance) {
+    if (record_performance && (active_backend != acmx2::Backend::Acmxvk || video_file.isEmpty() || !graphics_file.isEmpty())) {
+        QMessageBox::information(this, tr("Record performance"), tr("Choose an input video in Session Properties first. The timeline will reference that video."));
+        return;
+    }
     if (process->state() == QProcess::Running) {
         QMessageBox::information(this, "Process Running", "A process is already running. Please stop it first.");
         return;
@@ -6964,8 +6994,26 @@ void MainWindow::runAll() {
 #endif
 
     QStringList arguments;
-    if (!buildRunArguments(arguments, PendingAcmxvkAction::RunAll))
+    if (!buildRunArguments(arguments, record_performance ? PendingAcmxvkAction::RecordPerformance : PendingAcmxvkAction::RunAll))
         return;
+    if (record_performance) {
+        QFileDialog save(this, tr("Record one video pass for Timeline Editor"), QFileInfo(video_file).absolutePath(), tr("ACMXVK performance (*.acmxperformance)"));
+        save.setAcceptMode(QFileDialog::AcceptSave);
+        save.setDefaultSuffix("acmxperformance");
+        save.setOption(QFileDialog::DontConfirmOverwrite);
+        save.selectFile(QFileInfo(video_file).completeBaseName() + "-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".acmxperformance");
+        if (save.exec() != QDialog::Accepted)
+            return;
+        const QString path = save.selectedFiles().first();
+        if (!path.endsWith(".acmxperformance") || QFileInfo::exists(path)) {
+            QMessageBox::warning(this, tr("Record performance"), tr("Choose a new file with the .acmxperformance extension."));
+            return;
+        }
+        arguments.removeAll("--repeat");
+        arguments << "--record-performance" << path;
+        performancePath = path;
+        Log(tr("Recording one video pass. Timeline captures shader cuts, shader speed and custom uniforms, including mapped MIDI. Effect packs, live audio input and model changes are excluded."));
+    }
     initShaderSelectionSharedMemory();
     publishSelectedShaderIndexToRunningProcess();
     publishMultipassShadersToRunningProcess();
@@ -6975,6 +7023,7 @@ void MainWindow::runAll() {
     beginOutputRunLog(executable_path + " " + concatList(arguments), output_path_from_arguments(arguments));
     process->start(executable_path, arguments);
     if (!process->waitForStarted()) {
+        performancePath.clear();
         appendOutputRunLog(tr("Failed to start: %1").arg(process->errorString()));
         finishOutputRunLog(-1, QProcess::CrashExit);
         Log("<b style='color:red;'>Failed to start the program.</b>");

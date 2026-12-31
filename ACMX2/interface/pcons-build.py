@@ -156,6 +156,7 @@ app = project.QtProgram(
         "timeline-keyframes-dialog.cpp",
         "timeline-playback.cpp",
         "timeline-preview.cpp",
+        "timeline-performance.cpp",
         "timeline-waveform.cpp",
         "uniform-reference.cpp",
         "qresource.qrc",

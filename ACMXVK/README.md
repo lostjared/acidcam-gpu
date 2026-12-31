@@ -149,8 +149,9 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    then runs ACMXVK headlessly for each processed section. Cancel removes
    the intermediate files.
 
-The editor uses one contiguous video track with hard cuts, linked source
-audio on A1 and independent audio clips on A2 and A3.
+V1 holds the main sequence. Stack clips on V2 and V3, or use adjustment
+layers to apply effects across cuts. A1 carries linked source audio.
+A2 and A3 hold independent audio clips.
 Shader time and history restart at each cut and at the start of a preview.
 Projects support up to 24 hours. Allow disk space beside the destination for
 lossless FFV1 intermediates, which can be substantially larger than the input.
@@ -165,6 +166,29 @@ The launcher uses SDL2 for audio monitoring when available at build time.
 Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
+
+### Recording a live performance
+
+1. Select **Backend > ACMXVK**, choose a video in **Session > Session
+   Properties**, and select a shader library. To use a controller, configure
+   its mappings in **Playback > MIDI Settings**.
+2. Choose **Run > Record performance** and give the take a new
+   `.acmxperformance` filename. This runs the video once with your session
+   settings, including any video output you configured. Change shaders,
+   switch chains, bypass effects or move controls during playback.
+3. Stop playback or let the video finish. Accept the prompt to open the
+   take, or use **Open** in Timeline Editor later. Shader chain changes
+   become cuts on V1. In **Automation**, edit the keys for custom uniforms,
+   shader speed and audio sensitivity. Mapped MIDI controls are recorded
+   as the values they produced on each video frame.
+4. **Save** creates a separate `.acmxtimeline` project. Keep the original
+   video, compiled shader library and any external audio file available.
+
+For command-line recording, add `--record-performance take.acmxperformance`
+to a video run with `--input` and `--shaders`. Omit `--repeat`.
+The editor uses the closest supported project frame rate. Shader time and
+texture history restart at cuts. Live microphone input and model changes
+are excluded, and effect pack sections import as unprocessed video.
 
 ### Independent audio tracks
 

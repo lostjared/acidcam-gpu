@@ -189,6 +189,8 @@ namespace acmxvk {
         }
         loadShaders();
         loadShaderPasses();
+        if (!this->options.record_performance.empty())
+            performance.open(this->options.record_performance);
         if (!this->options.timeline_keyframes.empty()) {
             keyframes.load(this->options.timeline_keyframes, custom_uniforms, !this->options.dream_model.empty());
             std::cout << "acmxvk: timeline keyframes enabled for " << keyframes.uniforms.size() << " custom uniform(s)\n";
@@ -5932,6 +5934,17 @@ namespace acmxvk {
                 legacy_alpha = 1.0F;
                 legacy_alpha_increasing = true;
             }
+        }
+        if (video_timeline_available && !options.record_performance.empty()) {
+            std::vector<fs::path> passes;
+            if (effects_enabled && !effect_pack_enabled) {
+                if (const auto *active = activePasses())
+                    passes = *active;
+                if (!shaders.empty())
+                    passes.push_back(shaders[shader_index]);
+            }
+            performance.sample(options, shader_library_directory, video_source_fps, video_source_frame_count - 1U,
+                               std::move(passes), custom_uniforms, custom_uniform_values, shader_time_active ? options.time_speed : 0.0, effect_pack_enabled);
         }
         const float elapsed = static_cast<float>(shader_time);
         const float compatibility_time = video_timeline_available ? static_cast<float>(video_timeline) : std::chrono::duration<float>(now - compatibility_clock_start).count();
