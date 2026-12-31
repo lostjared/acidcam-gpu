@@ -116,6 +116,27 @@ namespace acmxvk::timeline {
         return true;
     }
 
+    void Project::constrain_marks() {
+        const int total = frames();
+        marks.erase(std::remove_if(marks.begin(), marks.end(), [total](const TimelineMark &mark) {
+            return mark.first >= total;
+        }), marks.end());
+        for (auto &mark : marks)
+            if (mark.region())
+                mark.end = std::min(total, mark.end);
+    }
+
+    QVector<int> Project::marker_positions() const {
+        if (marks.isEmpty())
+            return beat_markers;
+        auto points = beat_markers;
+        for (const auto &mark : marks)
+            points.append(mark.first);
+        std::sort(points.begin(), points.end());
+        points.erase(std::unique(points.begin(), points.end()), points.end());
+        return points;
+    }
+
     bool Project::change_fps(int rate) {
         if (rate < 1 || rate > 60 || 48000 % rate)
             return false;
@@ -165,6 +186,12 @@ namespace acmxvk::timeline {
             if (pos >= 0 && (converted.beat_markers.isEmpty() || pos > converted.beat_markers.last()))
                 converted.beat_markers.append(pos);
         }
+        const int original_end = frames();
+        for (auto &mark : converted.marks) {
+            mark.first = std::min(last, convert(mark.first));
+            if (mark.region())
+                mark.end = mark.end == original_end ? last + 1 : qBound(mark.first + 1, convert(mark.end), last + 1);
+        }
         *this = converted;
         return true;
     }
@@ -200,6 +227,7 @@ namespace acmxvk::timeline {
         // Ruler annotations must not change a preview's cache key.
         part.beat_markers.clear();
         part.peak_markers = false;
+        part.marks.clear();
         part.timeline_offset += first;
         part.clips.clear();
         int offset = 0;
@@ -482,6 +510,8 @@ namespace acmxvk::timeline {
             std::any_of(adjustments.cbegin(), adjustments.cend(), [](const Adjustment &a) { return a.effects.mask.active(); }) ||
             std::any_of(video_clips.cbegin(), video_clips.cend(), [](const VideoClip &c) { return c.mask.active() || c.source_alpha; }))
             version = 11;
+        if (!marks.isEmpty())
+            version = 12;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -509,6 +539,16 @@ namespace acmxvk::timeline {
             }
             object["adjustments"] = layers;
         }
+        if (version >= 12) {
+            QJsonArray entries;
+            for (const auto &mark : marks) {
+                QJsonObject item{{"name", mark.name}, {"first", mark.first}};
+                if (mark.region())
+                    item["end"] = mark.end;
+                entries.append(item);
+            }
+            object["marks"] = entries;
+        }
         return object;
     }
 
@@ -518,8 +558,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 11 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 11).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 12 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 12).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -640,6 +680,22 @@ namespace acmxvk::timeline {
                 if (frame < 0 || frame >= total || (!p.beat_markers.isEmpty() && frame <= p.beat_markers.last()))
                     return "Timeline markers must be unique, ordered and inside the edit.";
                 p.beat_markers.append(frame);
+            }
+        }
+        if (version >= 12) {
+            if (!obj["marks"].isArray())
+                return "Expected a list of named markers and regions.";
+            for (const auto &entry : obj["marks"].toArray()) {
+                const auto item = entry.toObject();
+                TimelineMark mark{item["name"].toString().trimmed(), item["first"].toInt(-1)};
+                if (mark.name.isEmpty() || mark.name.size() > 120 || mark.first < 0 || mark.first >= total)
+                    return "Invalid timeline marker name or position.";
+                if (item.contains("end")) {
+                    mark.end = item["end"].toInt(-1);
+                    if (mark.end <= mark.first || mark.end > total)
+                        return "A named region must contain at least one frame inside the timeline.";
+                }
+                p.marks.append(mark);
             }
         }
         // Resolve paths only after collecting every source range, including

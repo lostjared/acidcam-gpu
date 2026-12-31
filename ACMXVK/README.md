@@ -226,7 +226,7 @@ the proposed edge time and duration in frames. Release to commit, press
   source duration and audio fades. Trimming through an animation preserves
   the value at the new edge.
 - **Snap** beside Zoom is on by default. A green guide appears when a
-  trimmed edge snaps to a clip boundary or beat or peak marker within
+  trimmed edge snaps to a clip boundary, marker or named region edge within
   eight pixels. Hold **Alt** to bypass snapping for a drag. Zoom in for
   finer control or to reach the edges of short clips.
 
@@ -319,14 +319,33 @@ the video at the playhead. The markers are editing guides and stay out of
 previews and exports. They keep their timeline positions when you move
 clips. Run detection again after changing the audio to realign them.
 
+### Markers and named regions
+
+Use **Markers...** beside **Beats...** to add, edit, delete or jump to a
+label. The list shows labels in timeline order, including overlapping
+regions and markers that are too close together to read at the current zoom.
+
+- Press **Ctrl+M** to name a point at the playhead.
+- Shift-drag the time ruler, then press **Ctrl+Shift+M** to name the range.
+  With no selection, the editor uses the current clip. Adjust **In** and
+  **Out** in frames before accepting. Out is the first frame after the region.
+- Click a purple marker to jump there. Click a teal region to select its
+  full range for **Random FX** or **Adjustment layers**. Double-click a
+  label to change its name or timing.
+- **Alt+Left** and **Alt+Right** visit named markers, region starts and
+  detected beats or peaks. Clearing detected markers leaves labels intact.
+
+Labels stay at their timeline positions when clips move. Shortening the
+timeline clips regions at its new end and removes labels starting beyond
+it. **Undo** restores them. Labels appear only in the editor.
+
 ### Timeline Properties
 
 These settings belong to the timeline project. The live **Session** dialog
 and its saved preferences stay separate. **OK** applies changes as a single
-undoable edit. Projects with beat or peak markers save as version 4.
-Without markers, projects with independent audio, a changed A1 volume or an
-A2/A3 reactivity source save as version 3. Other edits save as version 2.
-The editor opens all four versions. Version 1 files open
+undoable edit. The editor opens project versions 1 through 12. Named markers
+and regions require version 12. Projects without them save in the earliest
+supported format for their features, starting at version 2. Version 1 files open
 with their original size, frame rate and per-clip history choices, using
 MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
 

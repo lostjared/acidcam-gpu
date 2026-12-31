@@ -34,7 +34,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Drag-to-trim and snapping** — Drag clip edges and snap to adjacent clips or markers.
 - [x] **Autosave and crash recovery** — Restore unsaved edits after interruption.
 - [x] **Missing media and relinking** — Locate missing assets and reconnect them without losing edits.
-- [ ] **Markers and named regions** — Mark points and label ranges of the edit.
+- [x] **Markers and named regions** — Mark points and label ranges of the edit.
 - [ ] **Render selected region** — Export an in/out range without changing the project.
 - [ ] **Playback speed and reverse video** — Retime clips and play them backwards.
 - [ ] **Freeze frames and still images** — Hold a frame or insert an image for a chosen duration.

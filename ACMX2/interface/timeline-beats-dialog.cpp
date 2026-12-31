@@ -70,7 +70,7 @@ namespace acmxvk::timeline {
             sensitivity->setEnabled(!peaks);
             threshold->setEnabled(peaks);
             note->setText((peaks ? QString("Mark the loudest point in each passage above the threshold. ") : QString("Mark rhythmic attacks. Increase sensitivity for softer beats. ")) + (source->currentData().toInt() == 0 ? "The mix respects mutes and volume before export encoding." : "An isolated track includes muted clips and follows volume and fades."));
-            result->setText(QString("%1 existing markers. Applying a new set replaces them.").arg(project.beat_markers.size()));
+            result->setText(QString("%1 detected markers. Named markers and regions are kept.").arg(project.beat_markers.size()));
             apply->setEnabled(false);
         };
         for (auto *choice : {source, mode})

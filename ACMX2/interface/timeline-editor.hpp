@@ -19,6 +19,8 @@ namespace acmxvk::timeline {
     bool edit_adjustments(QWidget *parent, Project &project, const QStringList &shaders, const Tools &tools, int selected,
                           int &frame, int first, int end, bool &preview);
     bool edit_beats(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log);
+    enum class MarkAction { Manage, AddPoint, AddRegion, Edit };
+    bool edit_marks(QWidget *parent, Project &project, int frame, int first, int end, MarkAction action, int &selected);
     bool edit_audio_tracks(QWidget *parent, Project &project, int frame, int selected);
     bool edit_mask(QWidget *parent, const Project &project, const Tools &tools, int frame, RegionMask &target, VideoClip *overlay = nullptr);
     bool edit_video_tracks(QWidget *parent, Project &project, const Tools &tools, int frame, int selected, int source, bool &preview);

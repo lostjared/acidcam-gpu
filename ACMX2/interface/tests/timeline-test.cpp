@@ -200,6 +200,53 @@ static bool write_video(const QString &path, int frames = 6) {
     return true;
 }
 
+static bool test_marks() {
+    QTemporaryDir temp;
+    const auto video = temp.filePath("video.y4m");
+    if (!write_video(video, 60))
+        return false;
+    Project p;
+    p.media = {{video, 2, false, {16, 16}}};
+    p.clips = {{0, 0, 60}};
+    p.beat_markers = {3, 30, 45};
+    PreviewCache cache;
+    cache.begin(preview_job(p, 0), {});
+    p.marks = {{"Ending", 45, 60}, {"Intro", 0}, {"Drop", 30}, {"Solo", 15, 25}, {"Flash", 31, 32}};
+    if (p.marker_positions() != QVector<int>{0, 3, 15, 30, 31, 45} || !p.range(5, 20).marks.isEmpty() || !cache.active.matches(p, {}))
+        return false;
+    Trim edge(p, TrimTrack::Sequence, 0, false);
+    for (int frame : {15, 25, 31, 32}) {
+        edge.move(p, frame + 0.2, 0.5);
+        if (!edge.snapped || edge.position != frame)
+            return false;
+    }
+    const auto saved = p.json(temp.path());
+    QFile file(temp.filePath("marks.acmxtimeline"));
+    Project copy;
+    const auto reload = [&](const QJsonObject &data) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(QJsonDocument(data).toJson());
+        file.close();
+        return load(file.fileName(), copy).isEmpty();
+    };
+    if (saved["version"].toInt() != 12 || !reload(saved) || copy.json(temp.path()) != saved)
+        return false;
+    for (const auto &invalid : QList<TimelineMark>{{" ", 0}, {"Bad", 60}, {"Empty", 2, 2}, {"Past end", 0, 61}}) {
+        Project bad = p;
+        bad.marks = {invalid};
+        if (reload(bad.json(temp.path())) || copy.marks != p.marks)
+            return false;
+    }
+    if (!copy.change_fps(60) || copy.marks[0].first != 90 || copy.marks[0].end != 120 || copy.marks[1].region())
+        return false;
+    if (!copy.change_fps(10) || copy.marks.last().end != copy.marks.last().first + 1)
+        return false;
+    p.clips[0].out = 20;
+    p.constrain_marks();
+    return p.marks == QVector<TimelineMark>{{"Intro", 0}, {"Solo", 15, 20}};
+}
+
 static bool test_relink() {
     QTemporaryDir temp;
     const auto moved = temp.filePath("new folder");
@@ -276,6 +323,7 @@ static bool test_recovery() {
     p.library = temp.filePath("library");
     p.clips[0].animation.curves["strength"] = {{0, 0}, {5, 1}};
     p.beat_markers = {1, 4};
+    p.marks = {{"Jump", 2}, {"Outro", 3, 6}};
     const auto original = temp.filePath("original.acmxtimeline");
     const auto id = QUuid::createUuid();
     const auto folder = temp.filePath("recovery");
@@ -1226,6 +1274,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_marks())
+        return 54;
     if (!test_relink())
         return 53;
     if (!test_recovery())

@@ -86,18 +86,51 @@ namespace acmxvk::timeline {
             // underneath. Local pointer coordinates still use the track scale.
             class Ruler : public QWidget {
                 Tracks &tracks;
+                bool label_press = false;
 
               public:
                 explicit Ruler(Tracks &owner) : QWidget(&owner), tracks(owner) {
                     setFixedHeight(31);
                     setMouseTracking(true);
                     setObjectName("timelineRuler");
-                    setToolTip("Shift-drag to select a range for adjustments or Random FX. Click to clear the range.");
+                    setToolTip("Shift-drag to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
                 }
                 void paintEvent(QPaintEvent *event) override { tracks.paint_ruler(event); }
-                void mousePressEvent(QMouseEvent *event) override { tracks.mousePressEvent(event); }
-                void mouseMoveEvent(QMouseEvent *event) override { tracks.mouseMoveEvent(event); }
-                void mouseReleaseEvent(QMouseEvent *event) override { tracks.mouseReleaseEvent(event); }
+                void mousePressEvent(QMouseEvent *event) override {
+                    const int index = tracks.mark_at(event->pos());
+                    label_press = index >= 0 && event->button() == Qt::LeftButton && !(event->modifiers() & Qt::ShiftModifier);
+                    if (label_press)
+                        tracks.activate_mark(index, false);
+                    else
+                        tracks.mousePressEvent(event);
+                }
+                void mouseDoubleClickEvent(QMouseEvent *event) override {
+                    const int index = tracks.mark_at(event->pos());
+                    if (index >= 0 && event->button() == Qt::LeftButton)
+                        tracks.activate_mark(index, true);
+                }
+                void mouseMoveEvent(QMouseEvent *event) override {
+                    if (!event->buttons()) {
+                        const int index = tracks.mark_at(event->pos());
+                        setCursor(index >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor);
+                        if (index >= 0) {
+                            const auto &mark = tracks.project.marks[index];
+                            QString text = mark.name.toHtmlEscaped() + "<br>" + timecode(mark.first, tracks.project.fps);
+                            if (mark.region())
+                                text += " to " + timecode(mark.end, tracks.project.fps) + " (Out excluded)";
+                            setToolTip("<qt>" + text + "<br>Click to select. Double-click to edit.</qt>");
+                            return;
+                        }
+                        setToolTip("Shift-drag to select a range. Ctrl+M adds a marker. Ctrl+Shift+M names the range.");
+                    }
+                    if (!label_press)
+                        tracks.mouseMoveEvent(event);
+                }
+                void mouseReleaseEvent(QMouseEvent *event) override {
+                    if (!label_press)
+                        tracks.mouseReleaseEvent(event);
+                    label_press = false;
+                }
             };
 
           public:
@@ -118,6 +151,7 @@ namespace acmxvk::timeline {
             int range_end = 0;
             double scale = 1;
             std::function<void(int)> seek;
+            std::function<void(int, bool)> activate_mark;
             std::function<void()> begin_trim;
             std::function<void(const Trim &)> commit_trim;
             bool snapping = true;
@@ -138,12 +172,31 @@ namespace acmxvk::timeline {
             }
 
             int adjustment_height() const { return int(project.adjustments.size()) * adjustment_row; }
-            int video_height() const { return adjustment_height() + (project.video_clips.isEmpty() ? 0 : 2 * extra_height); }
+            int video_height() const { return ruler->height() - 31 + adjustment_height() + (project.video_clips.isEmpty() ? 0 : 2 * extra_height); }
+
+            void layout_marks() {
+                const auto &marks = project.marks;
+                const bool points = std::any_of(marks.cbegin(), marks.cend(), [](const TimelineMark &m) { return !m.region(); });
+                const bool regions = std::any_of(marks.cbegin(), marks.cend(), [](const TimelineMark &m) { return m.region(); });
+                region_top = 31 + (points ? 23 : 0);
+                ruler->setFixedHeight(region_top + (regions ? 23 : 0));
+            }
 
             void fit(int width, int zoom) {
                 scale = double(std::max(1, width - 10)) * zoom / (100.0 * std::max(1, project.frames()));
                 setFixedWidth(std::max(width, qRound(project.frames() * scale) + 10));
                 ruler->setFixedWidth(this->width());
+                mark_boxes.clear();
+                for (const auto &mark : project.marks) {
+                    const int x = qRound(mark.first * scale);
+                    if (mark.region())
+                        mark_boxes.append(QRect(x, region_top + 1, std::max(4, qRound(mark.end * scale) - x), 21));
+                    else {
+                        const int w = std::min(170, ruler->fontMetrics().horizontalAdvance(mark.name) + 16);
+                        mark_boxes.append(QRect(std::max(0, std::min(x, this->width() - w)), 32, w, 21));
+                    }
+                }
+                ruler->update();
                 automation->setFixedWidth(this->width());
                 automation->set_view(head, scale);
                 update();
@@ -160,6 +213,14 @@ namespace acmxvk::timeline {
             }
 
           private:
+            int region_top = 31;
+            QVector<QRect> mark_boxes;
+            int mark_at(QPoint point) const {
+                for (int i = int(mark_boxes.size()) - 1; i >= 0; --i)
+                    if (mark_boxes[i].contains(point))
+                        return i;
+                return -1;
+            }
             struct Handle {
                 TrimTrack track = TrimTrack::Sequence;
                 int index = -1;
@@ -186,10 +247,11 @@ namespace acmxvk::timeline {
                 update();
             }
             int adjustment_at(int y) const {
-                return y >= 31 && y < 31 + adjustment_height() ? int(project.adjustments.size()) - 1 - (y - 31) / adjustment_row : -1;
+                const int offset = y - ruler->height();
+                return offset >= 0 && offset < adjustment_height() ? int(project.adjustments.size()) - 1 - offset / adjustment_row : -1;
             }
             int video_lane(int y) const {
-                const int top = 31 + adjustment_height();
+                const int top = ruler->height() + adjustment_height();
                 return y >= top && y < 31 + video_height() ? 3 - (y - top) / extra_height : -1;
             }
             int video_at(int pos, int lane) const {
@@ -214,7 +276,7 @@ namespace acmxvk::timeline {
 
             Handle edge_at(QPoint point) const {
                 const int x = point.x(), row = point.y();
-                if (row < 31 || project.clips.isEmpty())
+                if (row < ruler->height() || project.clips.isEmpty())
                     return {};
                 const int total = project.frames();
                 const int y = row - video_height();
@@ -241,12 +303,12 @@ namespace acmxvk::timeline {
                 };
                 if (const int i = adjustment_at(row); i >= 0) {
                     const auto &c = project.adjustments[i].effects;
-                    hit(TrimTrack::Adjustment, i, c.in, c.out, 31 + adjustment_height() - (i + 1) * adjustment_row, adjustment_row - 4);
+                    hit(TrimTrack::Adjustment, i, c.in, c.out, ruler->height() + adjustment_height() - (i + 1) * adjustment_row, adjustment_row - 4);
                 } else if (const int lane = video_lane(row); lane >= 2) {
                     for (int i = 0; i < project.video_clips.size(); ++i) {
                         const auto &c = project.video_clips[i];
                         if (c.lane == lane)
-                            hit(TrimTrack::Video, i, c.start, c.end(), 31 + adjustment_height() + (3 - lane) * extra_height, extra_height - 4);
+                            hit(TrimTrack::Video, i, c.start, c.end(), ruler->height() + adjustment_height() + (3 - lane) * extra_height, extra_height - 4);
                     }
                 } else if (y >= extra_top) {
                     for (int i = 0; i < project.audio_clips.size(); ++i) {
@@ -306,7 +368,7 @@ namespace acmxvk::timeline {
                     return;
                 const int pos = frame(event->pos().x());
                 const int y = event->pos().y() - video_height();
-                if (event->pos().y() < 31 && event->modifiers().testFlag(Qt::ShiftModifier)) {
+                if (event->pos().y() < ruler->height() && event->modifiers().testFlag(Qt::ShiftModifier)) {
                     range_anchor = pos;
                     mark_range(pos);
                     seek(pos);
@@ -655,7 +717,7 @@ namespace acmxvk::timeline {
             void draw_video(QPainter &p, const QRect &area) {
                 const int end = project.frames();
                 for (int i = 0; i < project.adjustments.size(); ++i) {
-                    const int y = 31 + adjustment_height() - (i + 1) * adjustment_row;
+                    const int y = ruler->height() + adjustment_height() - (i + 1) * adjustment_row;
                     const auto &layer = project.adjustments[i];
                     const auto &c = layer.effects;
                     p.fillRect(0, y, width(), adjustment_row - 4, QColor("#221d31"));
@@ -676,7 +738,7 @@ namespace acmxvk::timeline {
                 }
                 if (project.video_clips.isEmpty())
                     return;
-                const auto top = [this](int lane) { return 31 + adjustment_height() + (3 - lane) * extra_height; };
+                const auto top = [this](int lane) { return ruler->height() + adjustment_height() + (3 - lane) * extra_height; };
                 for (int lane : {2, 3})
                     p.fillRect(0, top(lane), width(), extra_height - 4, QColor("#1b2331"));
                 for (const auto &c : project.video_clips) {
@@ -764,6 +826,36 @@ namespace acmxvk::timeline {
                             it = std::lower_bound(it, markers.cend(), (at + 5) / scale);
                     }
                 }
+                p.save();
+                p.setFont(ruler->font());
+                for (int i = 0; i < project.marks.size() && i < mark_boxes.size(); ++i) {
+                    const auto &mark = project.marks[i];
+                    const auto box = mark_boxes[i];
+                    const QColor color(mark.region() ? "#6ce6d0" : "#c5a8ff");
+                    const int at = qRound(mark.first * scale);
+                    if (p.device() == ruler) {
+                        if (!box.intersects(event->rect()))
+                            continue;
+                        const bool active = mark.region() ? range_first == mark.first && range_end == mark.end : head == mark.first;
+                        p.fillRect(box, active ? color : mark.region() ? QColor("#174b49") : QColor("#453563"));
+                        p.fillRect(at, box.y(), 3, box.height(), color);
+                        if (mark.region())
+                            p.fillRect(box.right() - 1, box.y(), 2, box.height(), color);
+                        const auto label = box.adjusted(7, 0, -4, 0);
+                        if (label.width() > 6) {
+                            p.setPen(active ? QColor("#12161d") : QColor("#f2f5ff"));
+                            p.drawText(label, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(mark.name, Qt::ElideRight, label.width()));
+                        }
+                    } else {
+                        p.setPen(QPen(color, 1, Qt::DotLine));
+                        p.drawLine(at, ruler->height(), at, height());
+                        if (mark.region()) {
+                            const int end = qRound(mark.end * scale);
+                            p.drawLine(end, ruler->height(), end, height());
+                        }
+                    }
+                }
+                p.restore();
                 const int x = qRound(head * scale);
                 p.setPen(QPen(QColor("#ff635d"), 2));
                 p.drawLine(x, 1, x, height());
@@ -903,6 +995,7 @@ namespace acmxvk::timeline {
             QWidget *gutter = new QWidget;
             QWidget *headers = new QWidget(gutter);
             QLabel *time_header = new QLabel("TIME", gutter);
+            QWidget *ruler_gap = new QWidget;
             QSlider *zoom = new QSlider(Qt::Horizontal);
             QLabel *clock = new QLabel;
             QGroupBox *viewer = new QGroupBox("Source monitor");
@@ -946,6 +1039,7 @@ namespace acmxvk::timeline {
             QPushButton *random_fx = nullptr;
             QPushButton *transitions = nullptr;
             QPushButton *beats = nullptr;
+            QPushButton *marks = nullptr;
             QPushButton *previous_marker = nullptr;
             QPushButton *next_marker = nullptr;
             Clip copied;
@@ -972,6 +1066,8 @@ namespace acmxvk::timeline {
             void layout_tracks(bool reveal);
             void select(int pos, bool decode = true);
             void jump_marker(bool forward);
+            void manage_marks(MarkAction action, int index = -1);
+            void select_mark(int index);
             void load_library();
             void filter_shaders();
             void inspect();
@@ -1556,9 +1652,19 @@ namespace acmxvk::timeline {
                 snapshot();
                 project = edited;
                 refresh();
-                status->setText(project.beat_markers.isEmpty() ? "Markers cleared." : "Click a marker or use Alt+Left / Alt+Right to navigate. Ctrl+K splits at the playhead.");
+                status->setText(project.beat_markers.isEmpty() ? "Beat and peak markers cleared." : "Click a marker or use Alt+Left / Alt+Right to navigate. Ctrl+K splits at the playhead.");
             });
-            beats->setToolTip("Detect beats or audio peaks and manage timeline markers.");
+            beats->setToolTip("Detect or clear beats and audio peaks. Named markers and regions stay in place.");
+            marks = button(edit, "Markers...", [this] { manage_marks(MarkAction::Manage); });
+            marks->setToolTip("Ctrl+M adds a marker. Shift-drag the ruler and press Ctrl+Shift+M to name the range.");
+            connect(new QShortcut(QKeySequence("Ctrl+M"), workspace), &QShortcut::activated, this, [this] { manage_marks(MarkAction::AddPoint); });
+            connect(new QShortcut(QKeySequence("Ctrl+Shift+M"), workspace), &QShortcut::activated, this, [this] { manage_marks(MarkAction::AddRegion); });
+            tracks->activate_mark = [this](int index, bool edit) {
+                if (edit)
+                    manage_marks(MarkAction::Edit, index);
+                else
+                    select_mark(index);
+            };
             previous_marker = button(edit, "<", [this] { jump_marker(false); }, QKeySequence("Alt+Left"));
             next_marker = button(edit, ">", [this] { jump_marker(true); }, QKeySequence("Alt+Right"));
             previous_marker->setToolTip("Previous marker (Alt+Left)");
@@ -1574,7 +1680,7 @@ namespace acmxvk::timeline {
             edit->addStretch();
             auto *snap = new QCheckBox("Snap");
             snap->setChecked(tracks->snapping);
-            snap->setToolTip("Snap trimmed edges to clip boundaries and beat or peak markers. Hold Alt to bypass. Escape cancels a trim.");
+            snap->setToolTip("Snap trims to clip edges, markers and region boundaries. Hold Alt to bypass. Escape cancels a trim.");
             edit->addWidget(snap);
             edit->addSpacing(8);
             connect(snap, &QCheckBox::toggled, this, [this](bool on) { tracks->snapping = on; });
@@ -1590,7 +1696,7 @@ namespace acmxvk::timeline {
             labels->setSpacing(0);
             time_header->setAlignment(Qt::AlignCenter);
             time_header->setStyleSheet("background:#141820;");
-            labels->addSpacing(31);
+            labels->addWidget(ruler_gap);
             adjustment_labels->setSpacing(0);
             labels->addLayout(adjustment_labels);
             for (auto *label : video_labels) {
@@ -1801,6 +1907,8 @@ namespace acmxvk::timeline {
 
         void Editor::layout_tracks(bool reveal) {
             auto *automation = tracks->automation;
+            tracks->layout_marks();
+            ruler_gap->setFixedHeight(tracks->ruler->height());
             const bool show_audio = !project.audio_clips.isEmpty();
             while (adjustment_labels->count() > project.adjustments.size()) {
                 auto *item = adjustment_labels->takeAt(0);
@@ -1821,7 +1929,7 @@ namespace acmxvk::timeline {
             automation->move(0, top);
             const int extra = automation->isHidden() ? 0 : automation->height();
             gutter->setFixedWidth(extra ? 192 : 34);
-            time_header->setFixedSize(gutter->width(), 31);
+            time_header->setFixedSize(gutter->width(), tracks->ruler->height());
             headers->setFixedSize(gutter->width(), top + extra);
             tracks->setFixedHeight(top + extra);
             scroll->setMaximumHeight(tracks->height() + 26);
@@ -1842,13 +1950,15 @@ namespace acmxvk::timeline {
                 markers.resize(int(last - markers.cbegin()));
             if (markers.isEmpty())
                 project.peak_markers = false;
+            project.constrain_marks();
+            marks->setEnabled(!project.clips.isEmpty());
             beats->setEnabled(!project.clips.isEmpty());
             random_fx->setEnabled(!project.clips.isEmpty());
             adjustments->setEnabled(!project.clips.isEmpty());
             transitions->setEnabled(project.clips.size() >= 2);
             beats->setText(markers.isEmpty() ? "Beats..." : QString(project.peak_markers ? "Beats (%1 peaks)..." : "Beats (%1)...").arg(markers.size()));
-            previous_marker->setVisible(!markers.isEmpty());
-            next_marker->setVisible(!markers.isEmpty());
+            previous_marker->setVisible(!markers.isEmpty() || !project.marks.isEmpty());
+            next_marker->setVisible(!markers.isEmpty() || !project.marks.isEmpty());
             setWindowTitle("ACMXVK Timeline  /  " + (filename.isEmpty() ? QString("Untitled") : basename(filename)) + (dirty ? " *" : ""));
             undo->setEnabled(!undo_stack.isEmpty());
             redo->setEnabled(!redo_stack.isEmpty());
@@ -1985,23 +2095,62 @@ namespace acmxvk::timeline {
             updating = false;
         }
 
+        void Editor::manage_marks(MarkAction action, int index) {
+            if (project.clips.isEmpty() || exporting)
+                return;
+            stop_monitor();
+            Project edited = project;
+            if (!edit_marks(this, edited, state.frame, tracks->range_first, tracks->range_end, action, index))
+                return;
+            if (edited.marks != project.marks) {
+                snapshot();
+                project.marks = edited.marks;
+                refresh();
+            }
+            if (index >= 0)
+                select_mark(index);
+            else
+                status->setText("Label deleted. Undo restores it.");
+        }
+
+        void Editor::select_mark(int index) {
+            const auto &mark = project.marks.at(index);
+            tracks->range_first = mark.region() ? mark.first : 0;
+            tracks->range_end = mark.region() ? mark.end : 0;
+            select(mark.first);
+            status->setText((mark.region() ? "Region   " : "Marker   ") + mark.name + "   /   " + timecode(mark.first, project.fps) +
+                            (mark.region() ? " to " + timecode(mark.end, project.fps) : QString()));
+        }
+
         void Editor::jump_marker(bool forward) {
-            const auto &markers = project.beat_markers;
+            const auto markers = project.marker_positions();
             if (markers.isEmpty())
                 return;
+            int frame;
             if (forward) {
                 const auto it = std::upper_bound(markers.cbegin(), markers.cend(), state.frame);
-                select(it == markers.cend() ? markers.first() : *it);
+                frame = it == markers.cend() ? markers.first() : *it;
             } else {
                 const auto it = std::lower_bound(markers.cbegin(), markers.cend(), state.frame);
-                select(it == markers.cbegin() ? markers.last() : *(it - 1));
+                frame = it == markers.cbegin() ? markers.last() : *(it - 1);
             }
+            for (int i = 0; i < project.marks.size(); ++i) {
+                if (project.marks[i].first == frame) {
+                    select_mark(i);
+                    return;
+                }
+            }
+            tracks->range_first = tracks->range_end = 0;
+            select(frame);
         }
 
         void Editor::select(int pos, bool decode) {
             if (decode)
                 stop_monitor();
             tracks->head = state.frame = qBound(0, pos, std::max(0, project.frames() - 1));
+            tracks->ruler->update();
+            if (decode && (status->text().startsWith("Marker   ") || status->text().startsWith("Region   ")))
+                status->clear();
             tracks->automation->set_view(state.frame, tracks->scale);
             if (decode && !project.beat_markers.isEmpty()) {
                 const auto &markers = project.beat_markers;
@@ -2579,7 +2728,8 @@ namespace acmxvk::timeline {
             filename = path;
             clear_draft();
             dirty = false;
-            refresh();
+            // Saving changes neither the active range nor playback state.
+            setWindowTitle("ACMXVK Timeline  /  " + basename(filename));
             return true;
         }
 

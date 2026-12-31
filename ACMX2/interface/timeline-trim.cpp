@@ -79,6 +79,11 @@ namespace acmxvk::timeline {
             add(a.effects.in);
             add(a.effects.out);
         }
+        for (const auto &mark : p.marks) {
+            add(mark.first);
+            if (mark.region())
+                add(mark.end);
+        }
         std::sort(boundaries.begin(), boundaries.end());
     }
 

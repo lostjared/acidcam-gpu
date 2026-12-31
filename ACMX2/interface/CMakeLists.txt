@@ -197,6 +197,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline-audio-dialog.cpp
     timeline-beats.cpp
     timeline-beats-dialog.cpp
+    timeline-markers-dialog.cpp
     timeline-output.cpp
     timeline-properties.cpp
     timeline-editor.cpp

@@ -202,6 +202,18 @@ namespace acmxvk::timeline {
         QStringList arguments() const;
     };
 
+    // Timeline positions are independent of source clips. Regions use an
+    // exclusive end, so a one-frame range is distinct from a point marker.
+    struct TimelineMark {
+        QString name;
+        int first = 0;
+        int end = -1;
+        bool region() const { return end >= 0; }
+        bool operator==(const TimelineMark &other) const {
+            return name == other.name && first == other.first && end == other.end;
+        }
+    };
+
     struct Project {
         QVector<Media> media;
         QVector<Clip> clips;
@@ -226,6 +238,9 @@ namespace acmxvk::timeline {
         QVector<AudioClip> audio_clips;
         QVector<int> beat_markers; // Sorted project frames, independent of cuts.
         bool peak_markers = false;
+        QVector<TimelineMark> marks;
+        void constrain_marks();
+        QVector<int> marker_positions() const;
         int source_gain = 100;
         bool has_mix() const;
         int transition_limit(int index) const;
