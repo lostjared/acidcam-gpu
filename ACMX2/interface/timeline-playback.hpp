@@ -10,7 +10,7 @@ namespace acmxvk::timeline {
     class Playback : public QThread {
         Q_OBJECT
       public:
-        Playback(const Project &project, int first, const QString &preview, const QString &ffmpeg, QObject *parent);
+        Playback(const Project &project, int first, const QString &preview, const QString &ffmpeg, QObject *parent, int preview_start = -1);
         QString error;
 
       signals:
@@ -21,6 +21,7 @@ namespace acmxvk::timeline {
       private:
         Project project;
         int first;
+        int preview_start;
         QString preview;
         QString ffmpeg;
         void run() override;

@@ -1,3 +1,4 @@
+#include "timeline-preview.hpp"
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
@@ -9,6 +10,81 @@
 #include <iostream>
 
 using namespace acmxvk::timeline;
+
+static bool test_preview_cache() {
+    PreviewCache cache;
+    if (!cache.storage.isValid())
+        return false;
+    const auto write = [](const QString &path, const QByteArray &data) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    const Tools tools;
+    Project p;
+    p.library = cache.storage.path();
+    const auto shader = cache.storage.filePath("test.spv");
+    if (!write(shader, "shader"))
+        return false;
+    p.media.append(Media{"unused.mkv", 10, false});
+    p.media.append(Media{"source.mkv", 10, true});
+    p.size = QSize(1920, 1080);
+    p.clips.append(Clip{1, 30, 240, {"test.spv"}});
+    p.clips.append(Clip{0, 0, 240});
+    const auto job = preview_job(p, 30);
+    if (job.size != QSize(960, 540) || job.frames() != 150 || job.timeline_offset != 30 || job.media.size() != 1 ||
+        job.clips[0].source != 0 || job.clips[0].in != 60 || job.clips[0].out != 210 || job.output.audio != "pcm_s16le")
+        return false;
+    cache.begin(job, tools);
+    const auto first_file = cache.active.file;
+    if (!write(first_file, "test") || !cache.finish(p, tools, true) || cache.find(29) || !cache.find(30, true) ||
+        !cache.find(179) || cache.find(179, true) || cache.find(180))
+        return false;
+    p.clips[1].mute = true;
+    p.output.quality++;
+    p.media.append(Media{"new.mkv", 10, false});
+    cache.prune(p, tools);
+    if (!cache.find(30) || !write(shader, "updated shader"))
+        return false;
+    cache.prune(p, tools);
+    if (cache.find(30) || QFileInfo::exists(first_file))
+        return false;
+    cache.begin(job, tools);
+    const auto stale = cache.active.file;
+    p.processing.speed = 2;
+    if (!write(stale, "test") || cache.finish(p, tools, true) || QFileInfo::exists(stale))
+        return false;
+    for (int i = 0; i < PreviewCache::limit + 1; ++i) {
+        cache.begin(preview_job(p, i), tools);
+        if (!write(cache.active.file, "test") || !cache.finish(p, tools, true))
+            return false;
+        if (i == PreviewCache::limit - 1)
+            cache.use(0);
+    }
+    if (!cache.find(0, true) || cache.find(1, true) || cache.ready.size() != PreviewCache::limit)
+        return false;
+    p.output.audio = "none";
+    cache.prune(p, tools);
+    if (!cache.ready.isEmpty() || preview_job(p, p.frames() - 3).frames() != 3)
+        return false;
+    auto &clip = p.clips.first();
+    clip.dnn = "onnx";
+    clip.model = cache.storage.filePath("model.yaml");
+    const auto model = cache.storage.filePath("model.onnx");
+    const auto track = cache.storage.filePath("track.wav");
+    p.reactivity.source = "file";
+    p.reactivity.file = track;
+    if (!write(clip.model, "model:\n  path: 'model.onnx'\n") || !write(model, "network") || !write(track, "audio"))
+        return false;
+    cache.begin(preview_job(p, 0), tools);
+    if (!cache.active.matches(p, tools) || !write(model, "updated network") || cache.active.matches(p, tools))
+        return false;
+    cache.finish(p, tools, false);
+    cache.begin(preview_job(p, 0), tools);
+    if (!write(track, "updated track") || cache.active.matches(p, tools))
+        return false;
+    const auto incomplete = cache.active.file;
+    return write(incomplete, "partial") && !cache.finish(p, tools, false) && !QFileInfo::exists(incomplete) && !cache.busy();
+}
 
 static bool test_waveform() {
     // One quiet bucket, a full-scale stereo transient, then a partial bucket.
@@ -54,6 +130,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_preview_cache())
+        return 35;
     if (!test_waveform())
         return 34;
     // Preview and export use the same sample boundaries, including after

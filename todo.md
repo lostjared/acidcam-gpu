@@ -6,7 +6,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 
 - [x] **Synchronized audio playback** — Play the soundtrack in sync with the source monitor and processed previews. Respect trims, cuts, mute and external soundtrack settings.
 - [x] **Audio waveforms** — Draw the soundtrack under each clip so cuts and effects can be aligned to the sound.
-- [ ] **Background preview rendering and caching** — Reuse rendered sections for playback, refresh stale sections after edits and keep the editor responsive.
+- [x] **Background preview rendering and caching** — Reuse rendered sections for playback, refresh stale sections after edits and keep the editor responsive.
 - [ ] **Independent audio tracks** — Arrange, trim, mix and fade audio clips and select the track that drives reactivity.
 - [ ] **Beat detection** — Create timeline markers from detected beats and audio peaks.
 

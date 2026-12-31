@@ -140,8 +140,8 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    ONNX YAML configuration, or comma-separated CUDA filter indices. These
    require the matching engine build features. **Copy FX** and **Paste FX**
    transfer the effect settings between clips without changing trim or mute.
-6. **Preview effects** renders up to five seconds starting at the playhead at
-   reduced resolution. **Save** writes a separate `.acmxtimeline` JSON file.
+6. **Preview effects** renders up to five seconds from the playhead in the
+   background. **Save** writes a separate `.acmxtimeline` JSON file.
    It stores paths relative to the project when possible. Keep the referenced
    videos, compiled library, and model files available when reopening it.
 7. **Render** shows the chosen container, initially **Render MP4**. Choose a
@@ -216,9 +216,27 @@ MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
   controls shader time speed, CUDA device and buffer, and photosensitivity
   mitigation strength.
 
-**Preview effects** uses the project processing settings with H.264 video
-up to 960×540 and 48 kHz stereo PCM when the project has audible sound.
-Only the final render uses the export codecs.
+### Background previews
+
+Click **Preview effects** to render from the playhead. You can keep editing,
+scrubbing or playing the source while it runs. An orange bar under the ruler
+marks the section being rendered. It turns green when ready. A manual preview
+plays automatically if you leave the playhead in place and the edit unchanged.
+
+* **Play cached** plays the rest of a green section from the playhead.
+  At its last frame the button replays the section from the beginning.
+  **Play** still shows source video.
+* **Auto preview** is off by default. When enabled, it prepares the section
+  at the playhead after a short pause in editing or scrubbing. It leaves the
+  monitor alone when the preview is ready.
+* **Cancel** stops the current job. Starting an export takes priority over
+  a background preview. The export uses the project resolution and encoders.
+
+The editor keeps up to eight recent sections in temporary files and removes
+them on close. Edits invalidate affected sections. Before reuse, the editor
+checks the project settings and file sizes and modification times for media,
+shaders and models. Previews use H.264 up to 960×540 and 48 kHz stereo PCM
+when the project has audible sound.
 
 ### Timeline audio reactivity
 
@@ -259,8 +277,8 @@ can contain full file paths.
 
 The log opens automatically at the start of every export. Closing it leaves
 the job running. When the video is saved, **Render complete** shows its path
-and offers **Open folder**. Effect previews leave the log as you set it and
-start playing without a popup. The bottom bar shows progress and a **Cancel**
+and offers **Open folder**. Effect previews leave the log as you set it.
+The bottom bar shows progress and a **Cancel**
 button for both previews and exports.
 
 ## Requirements

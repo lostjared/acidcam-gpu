@@ -1,4 +1,5 @@
 #include "timeline-playback.hpp"
+#include "timeline-preview.hpp"
 #include <QElapsedTimer>
 #include <QProcess>
 #include <algorithm>
@@ -114,7 +115,7 @@ namespace acmxvk::timeline {
         return {"-nostdin", "-loglevel", "error", "-ss", QString::number(seek), "-i", path, "-map", "0:V:0", "-an", "-vf", vf, "-frames:v", QString::number(count), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"};
     }
 
-    Playback::Playback(const Project &edit, int start, const QString &file, const QString &tool, QObject *parent) : QThread(parent), project(edit), first(start), preview(file), ffmpeg(tool) {}
+    Playback::Playback(const Project &edit, int start, const QString &file, const QString &tool, QObject *parent, int origin) : QThread(parent), project(edit), first(start), preview_start(origin < 0 ? start : origin), preview(file), ffmpeg(tool) {}
 
     void Playback::run() {
         const int fps = project.fps;
@@ -136,9 +137,9 @@ namespace acmxvk::timeline {
             const auto &clip = project.clips[i];
             const auto &media = proxy ? rendered : project.media[clip.source];
             const int offset = previous ? 0 : position - project.start(i);
-            const int count = proxy ? std::min(5 * fps, end - position) : clip.frames() - offset;
+            const int count = proxy ? std::min(preview_start + preview_seconds * fps, end) - position : clip.frames() - offset;
             segment->frames = count;
-            const int start = proxy ? 0 : clip.in + offset;
+            const int start = proxy ? position - preview_start : clip.in + offset;
             const auto video_args = monitor_video_args(media.path, start, count, fps);
             emit message(tool_command(ffmpeg, video_args));
             segment->video.start(ffmpeg, video_args);

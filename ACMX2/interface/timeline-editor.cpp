@@ -1,6 +1,7 @@
 #include "timeline-editor.hpp"
 #include "shader-manifest.hpp"
 #include "timeline-playback.hpp"
+#include "timeline-preview.hpp"
 #include "timeline-waveform.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
@@ -27,6 +28,7 @@ namespace acmxvk::timeline {
             const Project &project;
             QHash<QString, QPixmap> thumbnails;
             WaveformCache waveforms;
+            PreviewCache previews;
             static constexpr int audio_top = 132;
             static constexpr int audio_height = 64;
             int head = 0;
@@ -143,6 +145,14 @@ namespace acmxvk::timeline {
                     p.setPen(QColor("#b2c0d1"));
                     p.drawText(x + 5, 18, timecode(i, project.fps));
                 }
+                const auto indicator = [&](const Preview &span, QColor color) {
+                    const int left = qRound(span.first * scale);
+                    p.fillRect(left, 26, std::max(1, qRound(span.end * scale) - left), 4, color);
+                };
+                for (const auto &span : previews.ready)
+                    indicator(span, QColor("#62df9a"));
+                if (previews.busy())
+                    indicator(previews.active, QColor("#ffad52"));
                 int start = 0;
                 const QColor colors[] = {QColor("#245681"), QColor("#206065"), QColor("#5a467f"), QColor("#80434a"), QColor("#426239")};
                 for (int i = 0; i < project.clips.size(); ++i) {
@@ -328,9 +338,15 @@ namespace acmxvk::timeline {
             QFuture<QString> worker;
             QProcess *decoder = nullptr;
             Playback *playback = nullptr;
-            QTemporaryDir previews;
+            PreviewCache &previews = tracks->previews;
+            QTimer preview_timer;
+            QCheckBox *auto_preview = new QCheckBox("Auto preview");
+            QPushButton *cached_play = nullptr;
+            bool autoplay = false;
+            bool pending_preview = false;
+            QString pending_export;
             bool playing = false;
-            bool rendering = false;
+            bool exporting = false;
             std::atomic_bool cancelled{false};
 
             void snapshot();
@@ -347,9 +363,15 @@ namespace acmxvk::timeline {
             void shift(int src, int dst);
             void cut();
             void stop_monitor();
-            void show_video(const QString &file = {});
+            void show_video(const QString &file = {}, int origin = -1);
             void show_log();
-            void run(bool preview);
+            void refresh_previews();
+            enum class PreviewMode { Automatic, FromPlayhead, Cached };
+            void request_preview(PreviewMode mode);
+            void play_cached();
+            void export_project();
+            void start_job(const Project &job, const QString &destination, bool preview);
+            void preview_finished(const QString &error);
             bool save(bool choose);
             bool confirm();
             void open();
@@ -433,7 +455,7 @@ namespace acmxvk::timeline {
                 refresh();
                 status->setText("Timeline properties updated. Save to keep them with this project.");
             });
-            export_video = button(top, "Render...", [this] { run(false); });
+            export_video = button(top, "Render...", [this] { export_project(); });
             export_video->setStyleSheet("background:#9b352f; border:1px solid #f27866; font-weight:bold;");
             auto *panes = new QSplitter(Qt::Horizontal);
             panes->setChildrenCollapsible(false);
@@ -457,9 +479,9 @@ namespace acmxvk::timeline {
                     QSettings("LostSideDead", "acmx2").setValue("timeline/ffmpeg", path);
                     tracks->thumbnails.clear();
                     tracks->waveforms.refresh(project, tools.ffmpeg);
-                    tracks->update();
                     next_thumbnail();
                     select(state.frame);
+                    refresh_previews();
                 }
             });
             panes->addWidget(sources);
@@ -489,7 +511,25 @@ namespace acmxvk::timeline {
             });
             button(transport, "+1 frame", [this] { select(state.frame + 1); });
             transport->addStretch();
-            button(center, "Preview effects from playhead  /  5 s", [this] { run(true); });
+            auto *preview_row = row(center);
+            button(preview_row, "Preview effects  /  5 s", [this] { request_preview(PreviewMode::FromPlayhead); })
+                ->setToolTip("Render from the playhead and play when ready. You can keep editing.");
+            cached_play = button(preview_row, "Play cached", [this] { request_preview(PreviewMode::Cached); });
+            cached_play->setToolTip("Play from the playhead inside a green section. At its last frame, replay the section.");
+            preview_row->addWidget(auto_preview);
+            auto_preview->setToolTip("Prepare a preview after editing or scrubbing stops. Orange shows work in progress. Green shows cached video.");
+            preview_timer.setSingleShot(true);
+            preview_timer.setInterval(900);
+            connect(&preview_timer, &QTimer::timeout, this, [this] { request_preview(PreviewMode::Automatic); });
+            connect(auto_preview, &QCheckBox::toggled, this, [this](bool on) {
+                if (on)
+                    preview_timer.start();
+                else {
+                    preview_timer.stop();
+                    if (previews.busy() && !autoplay && !pending_preview)
+                        cancelled = true;
+                }
+            });
             panes->addWidget(viewer);
 
             auto *right = new QVBoxLayout(inspector);
@@ -684,6 +724,8 @@ namespace acmxvk::timeline {
             progress->setFixedWidth(200);
             progress->hide();
             cancel = button(footer, "Cancel", [this] {
+                preview_timer.stop();
+                autoplay = pending_preview = false;
                 cancelled = true;
                 cancel->setEnabled(false);
                 status->setText("Cancelling...");
@@ -845,6 +887,7 @@ namespace acmxvk::timeline {
             updating = false;
             tracks->selected = -1;
             select(state.frame);
+            refresh_previews();
         }
 
         void Editor::load_library() {
@@ -914,6 +957,9 @@ namespace acmxvk::timeline {
                 stop_monitor();
             tracks->head = state.frame = qBound(0, pos, std::max(0, project.frames() - 1));
             const int current = project.at(state.frame);
+            cached_play->setEnabled(previews.find(state.frame) != nullptr);
+            if (decode && current >= 0 && auto_preview->isChecked())
+                preview_timer.start();
             if (tracks->selected != current || current < 0) {
                 tracks->selected = current;
                 inspect();
@@ -997,6 +1043,8 @@ namespace acmxvk::timeline {
         }
 
         void Editor::stop_monitor() {
+            preview_timer.stop();
+            autoplay = pending_preview = false;
             debounce.stop();
             playing = false;
             play->setText("Play");
@@ -1014,7 +1062,7 @@ namespace acmxvk::timeline {
             }
         }
 
-        void Editor::show_video(const QString &file) {
+        void Editor::show_video(const QString &file, int origin) {
             const int i = tracks->selected;
             if (i < 0)
                 return;
@@ -1024,7 +1072,7 @@ namespace acmxvk::timeline {
                 monitor->setPixmap(QPixmap::fromImage(image.scaled(monitor->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation)));
             };
             if (playing) {
-                auto *player = playback = new Playback(project, state.frame, file, tools.ffmpeg, this);
+                auto *player = playback = new Playback(project, state.frame, file, tools.ffmpeg, this, origin);
                 connect(player, &Playback::frameReady, this, [this, player, display](int frame, const QImage &image) {
                     if (player == playback) {
                         display(image);
@@ -1085,8 +1133,106 @@ namespace acmxvk::timeline {
             log_toggle->setText("Hide log");
         }
 
-        void Editor::run(bool preview) {
-            if (rendering || project.clips.isEmpty()) {
+        void Editor::refresh_previews() {
+            previews.prune(project, tools);
+            if (previews.busy() && !previews.active.matches(project, tools))
+                cancelled = true;
+            cached_play->setEnabled(previews.find(state.frame) != nullptr);
+            tracks->update();
+        }
+
+        void Editor::play_cached() {
+            stop_monitor();
+            const auto item = previews.use(state.frame);
+            if (item.file.isEmpty())
+                return;
+            if (state.frame == item.end - 1)
+                select(item.first, false);
+            console->append("Playing cached preview  /  " + item.file);
+            status->setText("Playing processed preview");
+            playing = true;
+            play->setText("Pause");
+            show_video(item.file, item.first);
+        }
+
+        void Editor::request_preview(PreviewMode mode) {
+            const bool manual = mode != PreviewMode::Automatic;
+            if (exporting || project.clips.isEmpty()) {
+                if (manual)
+                    status->setText("Add a video before previewing.");
+                return;
+            }
+            if (manual)
+                stop_monitor();
+            else if (playing || !auto_preview->isChecked())
+                return;
+            refresh_previews();
+            if (previews.find(state.frame, mode == PreviewMode::FromPlayhead)) {
+                if (manual)
+                    play_cached();
+                return;
+            }
+            if (previews.busy()) {
+                if (manual) {
+                    if (!cancelled && previews.active.first == state.frame)
+                        autoplay = true;
+                    else {
+                        pending_preview = true;
+                        cancelled = true;
+                    }
+                } else if (cancelled || !previews.active.contains(state.frame)) {
+                    preview_timer.start();
+                }
+                return;
+            }
+            if (!previews.storage.isValid() || !QFileInfo(tools.ffmpeg).isExecutable()) {
+                status->setText(previews.storage.isValid() ? "Choose FFmpeg path in the media bin to preview." : previews.storage.errorString());
+                console->append(status->text());
+                return;
+            }
+            const auto job = preview_job(project, state.frame);
+            previews.begin(job, tools);
+            autoplay = manual;
+            tracks->update();
+            start_job(job, previews.active.file, true);
+        }
+
+        void Editor::preview_finished(const QString &error) {
+            const int first = previews.active.first;
+            const bool valid = previews.finish(project, tools, !cancelled && error.isEmpty());
+            const bool play_now = valid && autoplay && state.frame == first && !playing;
+            autoplay = false;
+            cached_play->setEnabled(previews.find(state.frame) != nullptr);
+            tracks->update();
+            if (!pending_export.isEmpty()) {
+                const QString destination = pending_export;
+                pending_export.clear();
+                start_job(project, destination, false);
+                return;
+            }
+            if (pending_preview) {
+                pending_preview = false;
+                request_preview(PreviewMode::FromPlayhead);
+                return;
+            }
+            QString message;
+            if (valid)
+                message = "Preview ready at " + timecode(first, project.fps);
+            else if (cancelled)
+                message = "Preview cancelled";
+            else if (error.isEmpty())
+                message = "Preview discarded because its inputs changed.";
+            else
+                message = "Preview failed. " + error;
+            console->append(message);
+            if (!playing)
+                status->setText(message.section('\n', 0, 0));
+            if (play_now && (!QApplication::activeModalWidget() || QApplication::activeModalWidget() == this))
+                play_cached();
+        }
+
+        void Editor::export_project() {
+            if (exporting || project.clips.isEmpty()) {
                 status->setText("Add a video before rendering.");
                 return;
             }
@@ -1096,40 +1242,31 @@ namespace acmxvk::timeline {
                 QMessageBox::warning(this, "FFmpeg required", "Choose the FFmpeg executable using FFmpeg path in the media bin.");
                 return;
             }
-            QString destination;
-            if (preview) {
-                if (!previews.isValid()) {
-                    QMessageBox::warning(this, "Preview", previews.errorString());
-                    return;
-                }
-                destination = previews.filePath("preview.mkv");
-                QFile::remove(destination);
-            } else {
-                const auto &out = project.output;
-                destination = QFileDialog::getSaveFileName(this, "Render timeline to a new " + out.container.toUpper(), {}, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
-                if (destination.isEmpty())
-                    return;
-                if (!destination.endsWith("." + out.container, Qt::CaseInsensitive))
-                    destination += "." + out.container;
-            }
-            Project job = preview ? project.range(state.frame, 5 * project.fps) : project;
-            if (preview) {
-                job.output = Output{};
-                job.output.container = "mkv";
-                job.output.audio = project.output.audio == "none" ? "none" : "pcm_s16le";
-                QSize scaled = job.size.boundedTo(QSize(960, 540));
-                scaled = job.size.scaled(scaled, Qt::KeepAspectRatio);
-                job.size = QSize(std::max(16, scaled.width() & ~1), std::max(16, scaled.height() & ~1));
-            }
-            cancelled = false;
-            rendering = true;
-            // Keep the console accessible while the project is locked for rendering.
+            const auto &out = project.output;
+            QString destination = QFileDialog::getSaveFileName(this, "Render timeline to a new " + out.container.toUpper(), {}, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
+            if (destination.isEmpty())
+                return;
+            if (!destination.endsWith("." + out.container, Qt::CaseInsensitive))
+                destination += "." + out.container;
+            exporting = true;
             workspace->setEnabled(false);
             setAcceptDrops(false);
-            status->setText("Checking media...");
+            show_log();
+            // Let the preview release the GPU and its scratch files first.
+            if (previews.busy()) {
+                pending_export = destination;
+                cancelled = true;
+                cancel->setEnabled(false);
+                status->setText("Stopping preview before export...");
+                return;
+            }
+            start_job(project, destination, false);
+        }
+
+        void Editor::start_job(const Project &job, const QString &destination, bool preview) {
+            cancelled = false;
+            status->setText(preview ? "Preparing background preview..." : "Checking media...");
             console->append("\n[" + QTime::currentTime().toString("HH:mm:ss") + "] " + (preview ? "Preview" : "Render") + "  /  " + destination);
-            if (!preview)
-                show_log();
             progress->setRange(0, 0);
             progress->reset();
             progress->show();
@@ -1137,13 +1274,17 @@ namespace acmxvk::timeline {
             cancel->show();
             auto *watch = new QFutureWatcher<QString>(this);
             connect(watch, &QFutureWatcher<QString>::finished, this, [this, preview, destination, watch] {
-                rendering = false;
-                workspace->setEnabled(true);
-                setAcceptDrops(true);
                 progress->hide();
                 cancel->hide();
                 const QString result = watch->result();
                 watch->deleteLater();
+                if (preview) {
+                    preview_finished(result);
+                    return;
+                }
+                exporting = false;
+                workspace->setEnabled(true);
+                setAcceptDrops(true);
                 if (!result.isEmpty()) {
                     status->setText(cancelled ? "Render cancelled" : "Render failed");
                     // The process output has already streamed to the console.
@@ -1153,12 +1294,6 @@ namespace acmxvk::timeline {
                         box.setDetailedText(result);
                         box.exec();
                     }
-                } else if (preview) {
-                    console->append("Preview ready");
-                    status->setText("Playing processed preview");
-                    playing = true;
-                    play->setText("Pause");
-                    show_video(destination);
                 } else {
                     console->append("Rendered  /  " + destination);
                     status->setText("Rendered  /  " + destination);
@@ -1178,8 +1313,9 @@ namespace acmxvk::timeline {
                     QMetaObject::invokeMethod(
                         this,
                         [this, step, total, label] {
-                            if (rendering && !cancelled) {
-                                status->setText(label);
+                            if ((exporting || previews.busy()) && !cancelled) {
+                                if (!playing)
+                                    status->setText(exporting ? label : "Preview  /  " + label);
                                 progress->setMaximum(total);
                                 progress->setValue(step);
                             }
@@ -1213,7 +1349,7 @@ namespace acmxvk::timeline {
         }
 
         bool Editor::confirm() {
-            if (rendering)
+            if (exporting)
                 return false;
             stop_monitor();
             if (!dirty)
@@ -1242,7 +1378,7 @@ namespace acmxvk::timeline {
         }
 
         void Editor::reject() {
-            if (rendering) {
+            if (exporting) {
                 cancel->click();
                 return;
             }
