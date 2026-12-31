@@ -27,5 +27,5 @@ namespace acmxvk::timeline {
         void run() override;
     };
 
-    QStringList monitor_video_args(const QString &path, int start, int count, int fps);
+    QStringList monitor_video_args(const Media &media, int start, int count, int fps);
 } // namespace acmxvk::timeline

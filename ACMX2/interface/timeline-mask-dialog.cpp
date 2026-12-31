@@ -258,8 +258,8 @@ namespace acmxvk::timeline {
             status->setText(overlay ? "Overlay source before blending. Use Apply & preview to see the composite."
                                     : "V1 source before effects and output flip. Use Preview effects to see the composite.");
         });
-        process.start(tools.ffmpeg, {"-nostdin", "-v", "error", "-ss", QString::number(seek), "-i", project.media[source].path,
-                                      "-map", "0:V:0", "-vf", filter, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"});
+        process.start(tools.ffmpeg, QStringList{"-nostdin", "-v", "error"} + project.media[source].video_input(seek, project.fps) +
+                      QStringList{"-map", "0:V:0", "-vf", filter, "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"});
         const auto accepted = dialog.exec() == QDialog::Accepted;
         process.disconnect(&dialog);
         if (process.state() != QProcess::NotRunning) {

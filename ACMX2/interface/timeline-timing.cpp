@@ -3,11 +3,15 @@
 
 namespace acmxvk::timeline {
     int ClipTiming::frames(int in, int out) const {
+        if (hold)
+            return hold;
         const int ticks = (out - in) * 100 - low - high;
         return ticks > 0 && percent > 0 ? (ticks + percent - 1) / percent : 0;
     }
 
     int ClipTiming::source_frame(int in, int out, int local) const {
+        if (hold)
+            return in;
         const int step = local * percent;
         return reverse ? out - 1 - (high + step) / 100 : in + (low + step) / 100;
     }
@@ -20,6 +24,10 @@ namespace acmxvk::timeline {
     }
 
     void ClipTiming::window(int &in, int &out, int first, int end, int limit) {
+        if (hold) {
+            hold = end - first;
+            return;
+        }
         const int a = in * 100 + low, b = out * 100 - high;
         const int tail = end == frames(in, out) ? b - a : end * percent;
         const int begin = std::max(0, reverse ? b - tail : a + first * percent);
@@ -31,6 +39,12 @@ namespace acmxvk::timeline {
     }
 
     bool ClipTiming::change_fps(int &in, int &out, int from, int to, int old_limit, int new_limit) {
+        if (hold) {
+            in = std::min(new_limit - 1, qRound(double(in) * to / from));
+            out = in + 1;
+            hold = std::max(1, qRound(double(hold) * to / from));
+            return true;
+        }
         const auto convert = [&](int frame, int fraction) {
             if (!fraction)
                 return qRound(double(frame) * to / from) * 100;
@@ -48,7 +62,7 @@ namespace acmxvk::timeline {
     }
 
     void Clip::retime(int percent, bool reverse) {
-        if (percent < 25 || percent > 400)
+        if (timing.hold || percent < 25 || percent > 400)
             return;
         const int before = frames();
         timing.percent = percent;
@@ -59,15 +73,23 @@ namespace acmxvk::timeline {
     }
 
     QString ClipTiming::label() const {
+        if (hold)
+            return "Still";
         return (reverse ? QString("Reverse ") : QString()) + QString::number(percent) + "%";
     }
 
     void ClipTiming::write(QJsonObject &object) const {
-        if (active())
+        if (hold)
+            object["hold"] = hold;
+        else if (active())
             object["timing"] = QJsonObject{{"percent", percent}, {"reverse", reverse}, {"low", low}, {"high", high}};
     }
 
     bool ClipTiming::read(const QJsonObject &object, int version) {
+        if (object.contains("hold")) {
+            hold = object["hold"].toInt();
+            return version >= 14 && !object.contains("timing") && hold > 0 && hold <= 86400 * 60;
+        }
         if (!object.contains("timing"))
             return true;
         const auto data = object["timing"].toObject();
@@ -82,6 +104,8 @@ namespace acmxvk::timeline {
     QString ClipTiming::video_filter(int skip, int length, int fps) const {
         auto filter = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2:end_frame=%3")
                           .arg(fps).arg(skip).arg(skip + length);
+        if (hold)
+            return filter + QString(",setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop=%1").arg(hold - 1);
         if (reverse)
             filter += ",reverse";
         const int phase = reverse ? high : low;

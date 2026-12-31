@@ -109,18 +109,19 @@ namespace acmxvk::timeline {
         }
     } // namespace
 
-    static QStringList monitor_cut(const QString &path, int start, int length, int fps, const ClipTiming &timing) {
+    static QStringList monitor_cut(const Media &media, int start, int length, int fps, const ClipTiming &timing) {
         const int seek = std::max(0, start / fps - 1);
         const int count = timing.frames(0, length);
         const QString fit = "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2";
         const auto cut = timing.video_filter(start - seek * fps, length, fps);
         // Buffer monitor-sized frames for reverse, even on a 4K source.
         const auto vf = timing.reverse ? fit + "," + cut : cut + "," + fit;
-        return {"-nostdin", "-loglevel", "error", "-ss", QString::number(seek), "-i", path, "-map", "0:V:0", "-an", "-vf", vf, "-frames:v", QString::number(count), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"};
+        return QStringList{"-nostdin", "-loglevel", "error"} + media.video_input(seek, fps) +
+               QStringList{"-map", "0:V:0", "-an", "-vf", vf, "-frames:v", QString::number(count), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"};
     }
 
-    QStringList monitor_video_args(const QString &path, int start, int count, int fps) {
-        return monitor_cut(path, start, count, fps, {});
+    QStringList monitor_video_args(const Media &media, int start, int count, int fps) {
+        return monitor_cut(media, start, count, fps, {});
     }
 
     Playback::Playback(const Project &edit, int start, const QString &file, const QString &tool, QObject *parent, int origin) : QThread(parent), project(edit), first(start), preview_start(origin < 0 ? start : origin), preview(file), ffmpeg(tool) {}
@@ -157,9 +158,9 @@ namespace acmxvk::timeline {
             if (!proxy && clip.timing.active()) {
                 auto part = clip;
                 part.timing.window(part.in, part.out, offset, offset + count, clip.out);
-                video_args = monitor_cut(media.path, part.in, part.out - part.in, fps, part.timing);
+                video_args = monitor_cut(media, part.in, part.out - part.in, fps, part.timing);
             } else
-                video_args = monitor_video_args(media.path, start, count, fps);
+                video_args = monitor_video_args(media, start, count, fps);
             emit message(tool_command(ffmpeg, video_args));
             segment->video.start(ffmpeg, video_args);
             if (sound && (proxy ? media.audio : project.audible(position, count))) {

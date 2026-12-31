@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -79,7 +80,7 @@ namespace acmxvk::timeline {
 
     QString timecode(int frame, int fps) { return QStringLiteral("%1:%2:%3:%4").arg(frame / fps / 3600, 2, 10, QChar('0')).arg(frame / fps / 60 % 60, 2, 10, QChar('0')).arg(frame / fps % 60, 2, 10, QChar('0')).arg(frame % fps, 2, 10, QChar('0')); }
 
-    int Project::source_frames(int index) const { return std::max(1, qRound(media[index].seconds * fps)); }
+    int Project::source_frames(int index) const { return media[index].image ? 1 : std::max(1, qRound(media[index].seconds * fps)); }
 
     int Project::start(int index) const {
         int offset = 0;
@@ -115,6 +116,39 @@ namespace acmxvk::timeline {
         left.timing.window(left.in, left.out, 0, left_frames, left.out);
         clips.insert(i + 1, right);
         return true;
+    }
+
+    QString Project::insert_hold(int frame, int duration, int image) {
+        const int total = frames();
+        if (duration < 1 || duration > 86400 * fps - total)
+            return "Choose a duration that fits within the 24-hour timeline.";
+        if (frame < 0 || frame > total || (image < 0 && frame == total))
+            return "Place the playhead on a video frame first.";
+        const int index = frame == total ? int(clips.size()) : at(frame);
+        const int local = frame - start(index);
+        Clip hold;
+        if (image >= 0) {
+            if (image >= media.size() || !media.at(image).image)
+                return "Choose a still image.";
+            hold.source = image;
+        } else {
+            const auto &original = clips.at(index);
+            hold = original;
+            hold.in = original.source_frame(local);
+            hold.animation = original.animation.slice(local, 1);
+            hold.transition = {};
+            hold.timing = {};
+        }
+        hold.out = hold.in + 1;
+        hold.timing.hold = duration;
+        // An insertion cannot separate the two clips sharing a transition.
+        if (index > 0 && index < clips.size() && clips.at(index - 1).transition.frames > 0 &&
+            local <= clips.at(index - 1).transition.frames)
+            return "Move the playhead at least one frame beyond the transition.";
+        if (local && !split(frame))
+            return "Cannot split the clip here.";
+        clips.insert(index + (local ? 1 : 0), hold);
+        return {};
     }
 
     void Project::constrain_marks() {
@@ -316,27 +350,47 @@ namespace acmxvk::timeline {
         return "No audio track found in " + path;
     }
 
+    QStringList Media::video_input(int seek, int fps) const {
+        if (image)
+            return {"-framerate", QString::number(fps), "-i", path};
+        return {"-ss", QString::number(seek), "-i", path};
+    }
+
     QString read_media(const QString &path, Media &result) {
         if (!QFileInfo(path).isFile())
-            return "Missing video: " + path;
+            return "Missing media: " + path;
+        // Some FFmpeg library builds identify PNG but lack a decoder to
+        // report its dimensions. Qt can read the header without decoding pixels.
+        if (QFileInfo(path).suffix().compare("png", Qt::CaseInsensitive) == 0) {
+            QImageReader reader(path, "png");
+            const auto size = reader.size();
+            if (!size.isEmpty()) {
+                result = Media{QFileInfo(path).absoluteFilePath(), 0, false, size, true};
+                return {};
+            }
+        }
         const auto info = acmx2::media::probe(path, false);
         if (!info)
             return info.error + "\n" + path;
         Media media;
         media.path = QFileInfo(path).absoluteFilePath();
+        const auto format = info.json["format"].toObject()["format_name"].toString();
         for (const auto &item : info.json["streams"].toArray()) {
             const auto stream = item.toObject();
             if (stream["codec_type"] == "audio")
                 media.audio = true;
             if (stream["codec_type"] == "video" && media.size.isEmpty() && !stream["disposition"].toObject()["attached_pic"].toBool()) {
                 media.size = QSize(stream["width"].toInt(), stream["height"].toInt());
+                const auto codec = stream["codec_name"].toString();
+                media.image = (format == "image2" || format.endsWith("_pipe")) &&
+                              QStringList{"png", "mjpeg", "bmp", "webp", "tiff"}.contains(codec);
                 media.seconds = stream["duration"].toString().toDouble();
             }
         }
         if (media.seconds <= 0)
             media.seconds = info.json["format"].toObject()["duration"].toString().toDouble();
-        if (media.size.isEmpty() || !std::isfinite(media.seconds) || media.seconds <= 0 || media.seconds > 86400)
-            return "Expected a video with a known duration of up to 24 hours: " + path;
+        if (media.size.isEmpty() || (!media.image && (!std::isfinite(media.seconds) || media.seconds <= 0 || media.seconds > 86400)))
+            return "Expected a still image or a video with a known duration of up to 24 hours: " + path;
         result = media;
         return {};
     }
@@ -478,8 +532,12 @@ namespace acmxvk::timeline {
         const QDir base(directory);
         const auto relative = [&](const QString &path) { return path.isEmpty() ? QString() : base.relativeFilePath(path); };
         QJsonArray files, edits;
-        for (const Media &m : media)
-            files.append(relative(m.path));
+        for (const Media &m : media) {
+            if (m.image)
+                files.append(QJsonObject{{"image", relative(m.path)}});
+            else
+                files.append(relative(m.path));
+        }
         int version = !beat_markers.isEmpty() ? 4 : (has_mix() || reactivity.lane() ? 3 : 2);
         for (const Clip &c : clips) {
             auto edit = c.effects_json(base);
@@ -514,6 +572,9 @@ namespace acmxvk::timeline {
         const auto retimed = [](const auto &clip) { return clip.timing.active(); };
         if (std::any_of(clips.cbegin(), clips.cend(), retimed) || std::any_of(video_clips.cbegin(), video_clips.cend(), retimed))
             version = 13;
+        if (std::any_of(media.cbegin(), media.cend(), [](const Media &m) { return m.image; }) ||
+            std::any_of(clips.cbegin(), clips.cend(), [](const Clip &c) { return c.timing.hold; }))
+            version = 14;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -560,8 +621,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 13 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 13).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 14 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 14).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -612,10 +673,12 @@ namespace acmxvk::timeline {
                 return issue;
         }
         for (const auto &entry : obj["media"].toArray()) {
-            const auto source = file_path(base, entry.toString());
+            const bool image = version >= 14 && entry.isObject();
+            const auto source = file_path(base, image ? entry.toObject()["image"].toString() : entry.toString());
             if (source.isEmpty())
                 return "Invalid media path.";
             p.media.append(Media{source});
+            p.media.last().image = image;
         }
         if (version >= 9) {
             const auto error = p.read_video(obj);
@@ -654,6 +717,8 @@ namespace acmxvk::timeline {
                 return QString("Invalid or unavailable source range for clip %1.").arg(p.clips.size() + 1);
             if (!c.timing.read(edit, version) || !c.frames())
                 return "Invalid clip playback speed or source position.";
+            if ((c.timing.hold && c.out != c.in + 1) || (p.media.at(c.source).image && (!c.timing.hold || c.in)))
+                return "A freeze or still must reference one source frame.";
             if (version >= 7 && edit.contains("transition")) {
                 const auto t = edit["transition"].toObject();
                 c.transition = {t["type"].toString(), t["frames"].toInt(), t["vulkan"].toBool()};
@@ -854,7 +919,7 @@ namespace acmxvk::timeline {
             const QString label = QString("Clip %1: ").arg(i + 1);
             if (clip.source < 0 || clip.source >= project.media.size() || !QFileInfo(project.media[clip.source].path).isFile())
                 return label + "source video unavailable.";
-            any_audio |= settings.audio != "none" && project.source_gain && !clip.mute && (reaction.replace_audio() || project.media[clip.source].audio);
+            any_audio |= settings.audio != "none" && project.source_gain && !clip.mute && (reaction.replace_audio() || clip.linked_audio(project.media[clip.source]));
             any_shaders |= clip.has_shaders();
             const auto error = assets.check(clip, project.library, tools);
             if (!error.isEmpty())
@@ -1225,9 +1290,9 @@ namespace acmxvk::timeline {
             // preserves the frame on either side of a split between source timestamps.
             const int seek = std::max(0, c.in / project.fps - 1);
             const int skip = c.in - seek * project.fps;
-            prepare << "-ss" << QString::number(seek) << "-i" << m.path;
-            const bool react = c.has_shaders() && (need_track || (reaction.source == "video" && m.audio));
-            const bool silent = c.mute || (!m.audio && !reaction.replace_audio());
+            prepare << m.video_input(seek, project.fps);
+            const bool react = c.has_shaders() && (need_track || (reaction.source == "video" && c.linked_audio(m)));
+            const bool silent = c.mute || (!c.linked_audio(m) && !reaction.replace_audio());
             const bool use_track = (react && need_track) || (!mix && any_audio && !silent && reaction.replace_audio());
             if (use_track)
                 prepare << "-ss" << seconds(timeline_frame, project.fps) << "-i" << "reaction.wav";

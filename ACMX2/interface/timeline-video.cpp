@@ -30,6 +30,8 @@ namespace acmxvk::timeline {
             if (c.lane < 2 || c.lane > 3 || c.source < 0 || c.source >= media.size() || c.start < 0 || c.start >= limit ||
                 c.in < 0 || c.out <= c.in || c.out > limit || !c.frames() || c.end() > limit || (check_duration && c.out > project.source_frames(c.source)))
                 return "Invalid video track, media source, position or trim.";
+            if (media[c.source].image != bool(c.timing.hold) || (c.timing.hold && (c.in != 0 || c.out != 1)))
+                return "A still image layer must hold the first source frame.";
             if (c.start < ends[c.lane - 2])
                 return QString("Clips overlap on V%1. Change the start frame, trim the clip or use the other track.").arg(c.lane);
             ends[c.lane - 2] = c.end();
@@ -110,7 +112,7 @@ namespace acmxvk::timeline {
             const int seek = std::max(0, source / fps - 1);
             const int skip = source - seek * fps;
             const int offset = intro + first - timeline_offset;
-            args << "-ss" << QString::number(seek) << "-i" << media[c.source].path;
+            args << media[c.source].video_input(seek, fps);
             const QString previous = QString("[v%1]").arg(i);
             const QString next = QString("[v%1]").arg(i + 1);
             const QString id = QString::number(i + 1);

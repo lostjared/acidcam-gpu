@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -898,6 +899,94 @@ static bool test_shader_morph() {
     return !c.morphing() && check_effect_assets(c, p.library, {}).isEmpty();
 }
 
+static bool test_stills() {
+    QTemporaryDir temp;
+    const auto video = temp.filePath("source.y4m");
+    const auto picture = temp.filePath("still.png");
+    QImage pixels(32, 16, QImage::Format_ARGB32);
+    pixels.fill(Qt::transparent);
+    Media image;
+    if (!write_video(video) || !pixels.save(picture) || !read_media(picture, image).isEmpty() ||
+        !image.image || image.audio || image.size != pixels.size())
+        return false;
+    Project p;
+    p.media = {{video, 0.2, true, QSize(16, 16)}, image};
+    p.clips = {{0, 0, 6}};
+    p.clips[0].retime(75, true);
+    p.clips[0].animation.curves["strength"] = {{0, 0}, {6, 1}};
+    const auto before = p;
+    if (!p.insert_hold(3, 12).isEmpty() || p.frames() != 20 || p.clips.size() != 3 ||
+        p.clips[1].in != 3 || p.clips[1].out != 4 || p.clips[1].timing.hold != 12 ||
+        p.clips[1].animation.curves.value("strength") != Curve{{0, 0.5}} ||
+        p.audible(3, 12) || !soundtrack(p, p.clips[1], 3).path.isEmpty() ||
+        mix_audio(p, 3, 12).contains(video) || !p.audible(15, 1))
+        return false;
+    for (int frame = 0; frame < p.frames(); ++frame) {
+        const int i = p.at(frame);
+        const int original = frame < 3 ? frame : std::max(3, frame - 12);
+        if (p.clips[i].source_frame(frame - p.start(i)) != before.clips.first().source_frame(original))
+            return false;
+    }
+    const auto part = p.range(8, 5);
+    if (part.frames() != 5 || part.clips.size() != 1 || part.clips[0].source_frame(4) != 3 ||
+        !part.clips[0].timing.video_filter(3, 1, p.fps).contains("stop_mode=clone:stop=4"))
+        return false;
+    Trim trim(p, TrimTrack::Sequence, 1, false);
+    trim.move(p, 18, 0);
+    trim.apply(p);
+    if (p.clips[1].timing.hold != 15 || p.clips[1].in != 3 || !p.split(9) ||
+        p.clips[1].timing.hold != 6 || p.clips[2].timing.hold != 9)
+        return false;
+    if (!p.insert_hold(0, 30, 1).isEmpty() || p.frames() != 53 || p.clips.first().source != 1 ||
+        !p.insert_hold(p.frames(), 1, 1).isEmpty() || p.frames() != 54)
+        return false;
+    p.video_clips = {{1, 2, 12, 0, 1}};
+    p.video_clips.first().timing.hold = 18;
+    const auto json = p.json(temp.path());
+    QFile file(temp.filePath("still.acmxtimeline"));
+    Project loaded;
+    const auto reload = [&](const QJsonObject &data) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(QJsonDocument(data).toJson());
+        file.close();
+        return load(file.fileName(), loaded).isEmpty();
+    };
+    if (json["version"].toInt() != 14 || !reload(json) || loaded.json(temp.path()) != json ||
+        !loaded.change_fps(60) || loaded.clips.first().frames() != 60 || loaded.clips[2].in != 6 ||
+        loaded.video_clips.first().frames() != 36 || loaded.video_clips.first().out != 1)
+        return false;
+    MediaLinks links(p);
+    links.choose(image.path, video);
+    if (links.blocking_issue().isEmpty())
+        return false;
+    const auto replacement = temp.filePath("replacement.png");
+    if (!pixels.save(replacement))
+        return false;
+    links.choose(image.path, replacement);
+    auto relinked = p;
+    if (!links.apply(relinked).isEmpty() || relinked.media[1].path != replacement || !relinked.media[1].image ||
+        relinked.frames() != p.frames() || relinked.video_clips.first().frames() != 18)
+        return false;
+    auto invalid = json;
+    invalid["version"] = 13;
+    if (reload(invalid))
+        return false;
+    auto clips = json["clips"].toArray();
+    auto first = clips.first().toObject();
+    invalid = json;
+    for (int length : {-1, 0, 86400 * p.fps + 1}) {
+        first["hold"] = length;
+        clips[0] = first;
+        invalid["clips"] = clips;
+        if (reload(invalid))
+            return false;
+    }
+    p.clips.first().transition = {"fade", 2};
+    const auto saved = p.json(temp.path());
+    return !p.insert_hold(28, 10).isEmpty() && !p.insert_hold(0, 86400 * p.fps).isEmpty() && p.json(temp.path()) == saved;
+}
+
 static bool test_playback_speed() {
     QTemporaryDir temp;
     const auto source = temp.filePath("speed.y4m");
@@ -1412,6 +1501,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_stills())
+        return 57;
     if (!test_playback_speed())
         return 56;
     if (!test_region_export())

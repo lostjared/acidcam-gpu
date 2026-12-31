@@ -27,7 +27,7 @@ namespace acmxvk::timeline {
             const int incoming = i ? p.clips[i - 1].transition.frames : 0;
             length = c.frames();
             origin = left ? start : start + c.span();
-            const int extra = std::min(c.timing.extension(c.in, c.out, p.source_frames(c.source), left), limit - total);
+            const int extra = c.timing.hold ? limit - total : std::min(c.timing.extension(c.in, c.out, p.source_frames(c.source), left), limit - total);
             low = left ? start - extra : start + incoming + 1;
             high = left ? start + c.span() - incoming - 1 : origin + extra;
         } else if (track == TrimTrack::Adjustment) {
@@ -56,7 +56,7 @@ namespace acmxvk::timeline {
             };
             if (track == TrimTrack::Video) {
                 const auto &c = p.video_clips[i];
-                bounds(p.video_clips, c.timing.extension(c.in, c.out, p.source_frames(c.source), left), 1);
+                bounds(p.video_clips, c.timing.hold ? total : c.timing.extension(c.in, c.out, p.source_frames(c.source), left), 1);
             } else {
                 const auto &c = p.audio_clips[i];
                 const int source_end = c.seconds > 0 ? std::max(c.out, qRound(c.seconds * p.fps)) : c.out;

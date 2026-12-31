@@ -14,7 +14,8 @@ namespace acmxvk::timeline {
             return link;
         };
         for (const auto &m : p.media) {
-            auto &link = add(m.path, "Video");
+            auto &link = add(m.path, m.image ? "Image" : "Video");
+            link.image = m.image;
             link.video_end = 0;
             link.required = true;
         }
@@ -84,8 +85,12 @@ namespace acmxvk::timeline {
         if (link.video_end >= 0) {
             if (const auto error = read_media(link.path, link.video); !error.isEmpty())
                 return error;
-            if (const auto error = duration_error(link.video.seconds, link.video_end, "Video"); !error.isEmpty())
-                return error;
+            if (link.image != link.video.image)
+                return link.image ? "Choose a still image." : "Choose a video.";
+            if (!link.image) {
+                if (const auto error = duration_error(link.video.seconds, link.video_end, "Video"); !error.isEmpty())
+                    return error;
+            }
         }
         if (link.audio_end >= 0) {
             if (const auto error = check_audio_file(link.path, link.audio_end ? &link.seconds : nullptr); !error.isEmpty())

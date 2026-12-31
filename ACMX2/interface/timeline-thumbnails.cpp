@@ -187,8 +187,8 @@ namespace acmxvk::timeline {
         const QSize target(qMax(16, size.width() & ~1), qMax(16, size.height() & ~1));
         const auto filter = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,setpts=PTS-STARTPTS,%3,setsar=1,format=yuv420p")
                                 .arg(project.fps).arg(source_frame - seek * project.fps).arg(project.processing.scale_filter(target));
-        start(tools.ffmpeg, {"-nostdin", "-v", "error", "-ss", QString::number(seek), "-i", project.media[clip.source].path,
-                             "-map", "0:V:0", "-vf", filter, "-frames:v", "1", "-c:v", "ffv1", "source.mkv"});
+        start(tools.ffmpeg, QStringList{"-nostdin", "-v", "error"} + project.media[clip.source].video_input(seek, project.fps) +
+                            QStringList{"-map", "0:V:0", "-vf", filter, "-frames:v", "1", "-c:v", "ffv1", "source.mkv"});
         const int result = dialog.exec();
         process.disconnect(&dialog);
         if (process.state() != QProcess::NotRunning) {

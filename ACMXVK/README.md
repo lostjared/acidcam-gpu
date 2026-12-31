@@ -113,8 +113,8 @@ In the [Qt interface](../ACMX2/interface/README.md), select **Backend > ACMXVK**
 and then **Project > Timeline Editor**. The live shader controls remain available
 when you close the editor. Timeline editing is exclusive to ACMXVK.
 
-1. **Add videos** or drop local files into the editor. Each file enters the media
-   bin and is appended to the sequence. Double-click a bin item to reuse it.
+1. Click **Add videos / images** or drop local files into the editor. Each
+   file enters the media bin. Double-click a bin item to append it again.
    A video selected in the live session is added when the editor opens.
 2. Open **Timeline Properties** to choose an output size, frame rate, codecs
    and effect settings. The ruler shows
@@ -342,6 +342,30 @@ Labels stay at their timeline positions when clips move. Shortening the
 timeline clips regions at its new end and removes labels starting beyond
 it. **Undo** restores them. Labels appear only in the editor.
 
+### Freeze frames and still images
+
+- **Freeze a video frame** by placing the playhead on V1 and clicking
+  **Freeze frame...** beside **Speed...** or pressing **Ctrl+Shift+F**.
+  Choose seconds or an exact number of frames. The editor inserts a
+  separate clip before the playhead. The original video and linked audio
+  resume from that position. Choose a frame outside a transition.
+- **Add images** with **Add videos / images** or drag in PNG, JPEG, BMP,
+  WebP or TIFF files. The default duration is three seconds per image.
+  Files append in order. When adding only images to an existing sequence,
+  check **Insert before the playhead** to place them there.
+- **Overlay an image** through **Video tracks...**. Import or select the
+  image and choose **Add to V2** or **Add to V3**. Image overlays use the
+  source alpha channel by default. Change it under **Mask...**.
+- **Resize a hold** by dragging either clip edge or using **Duration...**
+  in the V1 inspector or **Video tracks...**. Changing V1 length moves
+  later V1 clips. Other tracks, markers and replacement soundtracks
+  keep their project positions.
+
+A freeze holds the source picture and inherits the clip's effects with
+keyframe values sampled at the playhead. Time-based shaders can still
+animate. Holds have no linked source sound. The project references the
+original video or image, so keep the file available or use **Relink media...**.
+
 ### Playback speed and reverse video
 
 Select a V1 clip and click **Speed...** beside its In and Out fields.
@@ -387,7 +411,8 @@ adds four seconds before the selected frames.
 
 These settings belong to the timeline project. The live **Session** dialog
 and its saved preferences stay separate. **OK** applies changes as a single
-undoable edit. The editor opens project versions 1 through 13. Playback
+undoable edit. The editor opens project versions 1 through 14. Freeze frames
+and still images require version 14. Playback
 speed and reverse require version 13. Named markers and regions require
 version 12. Projects save in the earliest
 supported format for their features, starting at version 2. Version 1 files open

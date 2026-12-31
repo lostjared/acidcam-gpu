@@ -14,7 +14,7 @@ namespace acmxvk::timeline {
         if (r.replace_audio())
             return {r.file, project.timeline_offset + timeline_start, r.loop};
         const auto &media = project.media[clip.source];
-        return media.audio ? Soundtrack{media.path, clip.in, false} : Soundtrack{};
+        return clip.linked_audio(media) ? Soundtrack{media.path, clip.in, false} : Soundtrack{};
     }
 
     void Waveform::add(const char *data, int count) {

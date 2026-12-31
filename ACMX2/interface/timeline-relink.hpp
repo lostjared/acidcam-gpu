@@ -15,6 +15,7 @@ namespace acmxvk::timeline {
         int video_end = -1;
         int audio_end = -1;
         bool library = false;
+        bool image = false;
         bool required = false;
         Media video;
         double seconds = 0;

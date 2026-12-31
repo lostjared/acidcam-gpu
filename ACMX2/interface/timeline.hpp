@@ -19,6 +19,8 @@ namespace acmxvk::timeline {
         double seconds = 0;
         bool audio = false;
         QSize size;
+        bool image = false;
+        QStringList video_input(int seek, int fps) const;
     };
 
     // Key times are zero-based frames relative to the clip's in point.
@@ -69,7 +71,8 @@ namespace acmxvk::timeline {
         int percent = 100;
         bool reverse = false;
         int low = 0, high = 0;
-        bool active() const { return percent != 100 || reverse || low || high; }
+        int hold = 0; // Timeline frames to display a single source frame.
+        bool active() const { return hold || percent != 100 || reverse || low || high; }
         int frames(int in, int out) const;
         int source_frame(int in, int out, int local) const;
         int extension(int in, int out, int limit, bool left) const;
@@ -103,6 +106,7 @@ namespace acmxvk::timeline {
         int frames() const { return timing.frames(in, out); }
         int source_frame(int local) const { return timing.source_frame(in, out, local); }
         int span() const { return frames() - transition.frames; } // Until the next clip starts.
+        bool linked_audio(const Media &media) const { return !timing.hold && media.audio; }
         void trim(int first, int end);
         void retime(int percent, bool reverse);
         bool morphing() const { return !morph_shaders.isEmpty() && animation.curves.contains("morph"); }
@@ -278,6 +282,8 @@ namespace acmxvk::timeline {
         int frames() const { return start(clips.size()); }
         int at(int frame) const;
         bool split(int frame);
+        // Without an image source, hold the V1 frame at the playhead.
+        QString insert_hold(int frame, int duration, int image = -1);
         bool change_fps(int rate);
         Project range(int first, int count) const;
         QJsonObject json(const QString &directory) const;

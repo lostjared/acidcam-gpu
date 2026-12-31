@@ -598,7 +598,7 @@ namespace acmxvk::timeline {
                 p.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
                 if (project.clips.isEmpty()) {
                     p.setPen(QColor("#adb9c6"));
-                    p.drawText(rect(), Qt::AlignCenter, "Drop videos here or add media to begin");
+                    p.drawText(rect(), Qt::AlignCenter, "Drop videos or images here to begin");
                     return;
                 }
 
@@ -628,7 +628,8 @@ namespace acmxvk::timeline {
                     };
                     const QColor color = colors[c.source % 5];
                     band(31, 32, color, QString::number(i + 1) + "  " + basename(m.path));
-                    const auto timing = c.timing.active() ? c.timing.label() + "  /  " : QString();
+                    const auto timing = c.timing.hold && !m.image ? QString("Freeze  /  ") :
+                                        c.timing.active() ? c.timing.label() + "  /  " : QString();
                     band(63, 27, color.darker(120), timing + timecode(c.frames(), project.fps));
                     if (inset && overlap)
                         p.drawPixmap(x + 4, 34, 46, 26, thumb);
@@ -653,12 +654,12 @@ namespace acmxvk::timeline {
                     const auto track = soundtrack(project, c, clip_start);
                     const bool audible = !track.path.isEmpty();
                     const auto *entry = waveforms.find(track.path);
-                    QString sound = muted ? "Muted" : r.replace_audio() ? basename(r.file) : m.audio ? "Source audio" : "Silent";
+                    QString sound = muted ? "Muted" : r.replace_audio() ? basename(r.file) : c.linked_audio(m) ? "Source audio" : "Silent";
                     if (audible && project.source_gain != 100)
                         sound = QString::number(project.source_gain) + "%  " + sound;
                     if (c.has_shaders() && r.external())
                         sound += r.replace_audio() && audible ? "  /  Reactive" : "  /  FX: " + basename(r.file);
-                    else if (c.has_shaders() && r.source == "video" && m.audio)
+                    else if (c.has_shaders() && r.source == "video" && c.linked_audio(m))
                         sound += "  /  FX: source";
                     else if (c.has_shaders() && r.lane())
                         sound += "  /  FX: " + r.source.toUpper();
@@ -1034,6 +1035,8 @@ namespace acmxvk::timeline {
             QCheckBox *history = new QCheckBox("Texture history");
             QPushButton *keyframes = nullptr;
             QPushButton *effect_mask = nullptr;
+            QPushButton *speed = nullptr;
+            QPushButton *freeze = nullptr;
             QSpinBox *in = new QSpinBox;
             QSpinBox *out = new QSpinBox;
             QGroupBox *inspector = new QGroupBox("Clip");
@@ -1206,7 +1209,10 @@ namespace acmxvk::timeline {
             bin->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
             bin->setTextElideMode(Qt::ElideMiddle);
             left->addWidget(bin);
-            button(left, "+ Add videos", [this] { add_media(QFileDialog::getOpenFileNames(this, "Add to timeline", {}, "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.mxf);;All files (*)")); });
+            button(left, "+ Add videos / images", [this] {
+                stop_monitor();
+                add_media(QFileDialog::getOpenFileNames(this, "Add to timeline", {}, timeline_media_filter()));
+            });
             button(left, "Append selected again", [this] { append(bin->currentRow()); });
             button(left, "Relink media...", [this] {
                 stop_monitor();
@@ -1397,7 +1403,7 @@ namespace acmxvk::timeline {
             out->setPrefix("Out  ");
             in->setToolTip("First frame in source, measured at the project frame rate");
             out->setToolTip("First excluded frame in source, measured at the project frame rate");
-            button(trim, "Speed...", [this] {
+            speed = button(trim, "Speed...", [this] {
                 const int i = tracks->selected;
                 if (i < 0)
                     return;
@@ -1406,16 +1412,39 @@ namespace acmxvk::timeline {
                 auto timing = clip.timing;
                 const int minimum = 1 + clip.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
                 const int maximum = project.fps * 86400 - project.frames() + clip.frames();
-                if (!edit_speed(this, timing, clip.in, clip.out, project.fps, minimum, maximum, true))
+                if (timing.hold) {
+                    if (!edit_duration(this, "Still duration", timing.hold, project.fps, minimum, maximum) || timing.hold == clip.frames())
+                        return;
+                } else if (!edit_speed(this, timing, clip.in, clip.out, project.fps, minimum, maximum, true))
                     return;
                 const int start = project.start(i);
                 const double position = double(state.frame - start) / clip.frames();
                 snapshot();
                 auto &edited = project.clips[i];
-                edited.retime(timing.percent, timing.reverse);
+                if (timing.hold) {
+                    edited.timing = timing;
+                    edited.animation = edited.animation.slice(0, timing.hold);
+                } else
+                    edited.retime(timing.percent, timing.reverse);
                 state.frame = start + std::min(edited.span() - 1, qRound(position * edited.frames()));
                 refresh();
-            })->setToolTip("Change the clip playback speed or play it backwards.");
+            });
+            freeze = button(trim, "Freeze frame...", [this] {
+                stop_monitor();
+                int duration = 3 * project.fps;
+                if (!edit_duration(this, "Freeze frame", duration, project.fps, 1, 86400 * project.fps - project.frames()))
+                    return;
+                Project edited = project;
+                if (const auto error = edited.insert_hold(state.frame, duration); !error.isEmpty()) {
+                    status->setText(error);
+                    return;
+                }
+                snapshot();
+                project = edited;
+                refresh();
+                status->setText("Freeze inserted. Drag its edges or use Duration to change the hold.");
+            }, QKeySequence("Ctrl+Shift+F"));
+            freeze->setToolTip("Insert a hold before the current frame. Clip effects keep running and linked audio pauses. (Ctrl+Shift+F)");
             auto *flags = row(right);
             flags->addWidget(mute);
             flags->addWidget(history);
@@ -1805,7 +1834,7 @@ namespace acmxvk::timeline {
                 QKeySequence("Ctrl+L"));
             connect(console, &QDialog::finished, this, [this] { log_toggle->setText("Show log"); });
             status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            status->setText("Add or drop videos. Scrub the ruler, split a clip and select effects for each section.");
+            status->setText("Add or drop videos and images. Scrub the ruler, split a clip and select effects for each section.");
             connect(zoom, &QSlider::valueChanged, this, [this] {
                 tracks->fit(scroll->viewport()->width(), zoom->value());
                 scroll->follow(qRound(state.frame * tracks->scale));
@@ -2012,7 +2041,7 @@ namespace acmxvk::timeline {
             const int current = bin->currentRow();
             bin->clear();
             for (const auto &m : project.media) {
-                auto *entry = new QListWidgetItem(basename(m.path) + "\n" + timecode(qRound(m.seconds * project.fps), project.fps), bin);
+                auto *entry = new QListWidgetItem(basename(m.path) + "\n" + (m.image ? QString("Still image") : timecode(qRound(m.seconds * project.fps), project.fps)), bin);
                 entry->setToolTip(m.path);
                 entry->setIcon(tracks->thumbnails.value(m.path));
             }
@@ -2087,7 +2116,15 @@ namespace acmxvk::timeline {
             chain->clear();
             if (i >= 0) {
                 const Clip &c = project.clips[i];
-                inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1) + (c.timing.active() ? "   /   " + c.timing.label() : QString()));
+                const bool held = c.timing.hold > 0;
+                const auto kind = project.media.at(c.source).image ? "Still image" : "Freeze frame";
+                inspector->setTitle(QString("Clip %1   /   ").arg(i + 1) + (held ? kind + QString("   /   %1 frames").arg(c.frames()) :
+                                    "Source frames" + (c.timing.active() ? "   /   " + c.timing.label() : QString())));
+                freeze->setVisible(!held);
+                speed->setText(held ? "Duration..." : "Speed...");
+                speed->setToolTip(held ? "Set the length of this still in seconds or frames." : "Change the clip playback speed or play it backwards.");
+                in->setEnabled(!held);
+                out->setEnabled(!held);
                 const auto morph_keys = c.animation.curves.value("morph").size();
                 effect_mask->setText(c.mask.active() ? "Mask on..." : "Mask...");
                 effect_mask->setStyleSheet(c.mask.active() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
@@ -2095,8 +2132,8 @@ namespace acmxvk::timeline {
                 morph->setStyleSheet(c.morphing() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 const int minimum = 1 + c.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
                 const int ticks = (minimum - 1) * c.timing.percent;
-                in->setRange(0, c.out - (ticks + c.timing.high) / 100 - 1);
-                out->setRange(c.in + (ticks + c.timing.low) / 100 + 1, project.source_frames(c.source));
+                in->setRange(0, held ? c.in : c.out - (ticks + c.timing.high) / 100 - 1);
+                out->setRange(held ? c.out : c.in + (ticks + c.timing.low) / 100 + 1, project.source_frames(c.source));
                 in->setValue(c.in);
                 out->setValue(c.out);
                 mute->setChecked(c.mute);
@@ -2211,7 +2248,7 @@ namespace acmxvk::timeline {
             scroll->follow(qRound(state.frame * tracks->scale));
             clock->setText(timecode(state.frame, project.fps) + "   /   " + timecode(project.frames(), project.fps));
             if (current < 0)
-                monitor->setText("Add videos to the media bin");
+                monitor->setText("Add videos or images to the media bin");
             else if (decode)
                 debounce.start(85);
         }
@@ -2225,7 +2262,12 @@ namespace acmxvk::timeline {
         }
 
         void Editor::add_media(const QStringList &paths) {
-            bool changed = false;
+            if (paths.isEmpty())
+                return;
+            stop_monitor();
+            QVector<Media> imported;
+            int images = 0;
+            qint64 available = project.fps * 86400 - project.frames();
             QStringList errors;
             for (const QString &path : paths) {
                 Media media;
@@ -2234,34 +2276,71 @@ namespace acmxvk::timeline {
                     errors << error;
                     continue;
                 }
-                if (!changed) {
-                    snapshot();
-                    state.frame = project.frames();
-                    changed = true;
-                }
-                int index = 0;
-                while (index < project.media.size() && project.media[index].path != media.path)
-                    ++index;
-                if (index == project.media.size())
-                    project.media.append(media);
-                const int length = project.source_frames(index);
-                if (project.frames() + length > project.fps * 86400)
-                    errors << "Timeline limit is 24 hours.";
+                if (media.image)
+                    ++images;
                 else
-                    project.clips.append(Clip{index, 0, length});
+                    available -= std::max(1, qRound(media.seconds * project.fps));
+                imported.append(media);
             }
-            if (changed)
-                refresh();
             if (!errors.isEmpty())
-                QMessageBox::warning(this, "Import video", errors.join("\n"));
+                QMessageBox::warning(this, "Import media", errors.join("\n"));
+            if (imported.isEmpty())
+                return;
+            if (available < images) {
+                QMessageBox::warning(this, "Import media", "The selected files would exceed the 24-hour timeline limit.");
+                return;
+            }
+            bool insert = false;
+            int duration = 3 * project.fps;
+            if (images && !edit_duration(this, images == 1 ? "Image duration" : "Duration per image", duration, project.fps, 1,
+                                         int(available / images), !project.clips.isEmpty() && images == imported.size() ? &insert : nullptr))
+                return;
+            Project edited = project;
+            const int first = insert ? state.frame : project.frames();
+            int position = first;
+            for (const auto &media : imported) {
+                int index = 0;
+                while (index < edited.media.size() && edited.media.at(index).path != media.path)
+                    ++index;
+                if (index == edited.media.size())
+                    edited.media.append(media);
+                if (media.image) {
+                    if (const auto error = edited.insert_hold(position, duration, index); !error.isEmpty()) {
+                        QMessageBox::warning(this, "Insert image", error);
+                        return;
+                    }
+                    position += duration;
+                } else {
+                    const int length = edited.source_frames(index);
+                    edited.clips.append(Clip{index, 0, length});
+                    position += length;
+                }
+            }
+            snapshot();
+            project = edited;
+            state.frame = first;
+            refresh();
         }
 
         void Editor::append(int source) {
             if (source < 0 || source >= project.media.size() || project.frames() + project.source_frames(source) > project.fps * 86400)
                 return;
+            stop_monitor();
+            Project edited = project;
+            const int first = project.frames();
+            if (project.media.at(source).image) {
+                int duration = 3 * project.fps;
+                if (!edit_duration(this, "Image duration", duration, project.fps, 1, project.fps * 86400 - first))
+                    return;
+                if (const auto error = edited.insert_hold(first, duration, source); !error.isEmpty()) {
+                    status->setText(error);
+                    return;
+                }
+            } else
+                edited.clips.append(Clip{source, 0, project.source_frames(source)});
             snapshot();
-            state.frame = project.frames();
-            project.clips.append(Clip{source, 0, project.source_frames(source)});
+            state.frame = first;
+            project = edited;
             refresh();
         }
 
@@ -2365,7 +2444,7 @@ namespace acmxvk::timeline {
             }
             // Scrubbing only needs one image and never opens an audio device.
             const Clip &clip = project.clips[i];
-            const auto args = monitor_video_args(project.media[clip.source].path, clip.source_frame(state.frame - project.start(i)), 1, project.fps);
+            const auto args = monitor_video_args(project.media[clip.source], clip.source_frame(state.frame - project.start(i)), 1, project.fps);
             auto *proc = decoder = new QProcess(this);
             connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {
@@ -2422,7 +2501,7 @@ namespace acmxvk::timeline {
             const bool manual = mode != PreviewMode::Automatic;
             if (exporting || project.clips.isEmpty()) {
                 if (manual)
-                    status->setText("Add a video before previewing.");
+                    status->setText("Add a video or image before previewing.");
                 return;
             }
             if (manual)
@@ -2496,7 +2575,7 @@ namespace acmxvk::timeline {
 
         void Editor::export_project(bool region) {
             if (exporting || project.clips.isEmpty()) {
-                status->setText("Add a video before rendering.");
+                status->setText("Add a video or image before rendering.");
                 return;
             }
             stop_monitor();

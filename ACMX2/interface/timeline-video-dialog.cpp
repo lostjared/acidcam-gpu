@@ -3,6 +3,62 @@
 #include <algorithm>
 
 namespace acmxvk::timeline {
+    QString timeline_media_filter() {
+        return "Videos and images (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.mxf *.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff);;"
+               "Images (*.png *.jpg *.jpeg *.bmp *.webp *.tif *.tiff);;All files (*)";
+    }
+
+    bool edit_duration(QWidget *parent, const QString &title, int &duration, int fps, int minimum, int maximum, bool *insert) {
+        if (maximum < minimum) {
+            QMessageBox::warning(parent, title, "There is no room for another frame within the 24-hour timeline.");
+            return false;
+        }
+        QDialog dialog(parent);
+        dialog.setWindowTitle(title);
+        dialog.setMinimumWidth(360);
+        auto *form = new QFormLayout(&dialog);
+        auto *seconds = new QDoubleSpinBox;
+        seconds->setDecimals(3);
+        seconds->setRange(double(minimum) / fps, double(maximum) / fps);
+        seconds->setKeyboardTracking(false);
+        auto *frames = new QSpinBox;
+        frames->setRange(minimum, maximum);
+        frames->setValue(duration);
+        frames->setKeyboardTracking(false);
+        auto *clock = new QLabel;
+        form->addRow("Seconds", seconds);
+        form->addRow("Frames", frames);
+        form->addRow("Duration", clock);
+        QCheckBox *before = nullptr;
+        if (insert) {
+            before = new QCheckBox("Insert before the playhead");
+            before->setChecked(*insert);
+            form->addRow(before);
+        }
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        form->addRow(buttons);
+        const auto update = [&] {
+            const QSignalBlocker block(seconds);
+            seconds->setValue(double(frames->value()) / fps);
+            clock->setText(timecode(frames->value(), fps) + QString("   /   %1 fps").arg(fps));
+        };
+        QObject::connect(seconds, qOverload<double>(&QDoubleSpinBox::valueChanged), &dialog, [&](double value) {
+            frames->setValue(qRound(value * fps));
+            update();
+        });
+        QObject::connect(frames, qOverload<int>(&QSpinBox::valueChanged), &dialog, update);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        update();
+        seconds->selectAll();
+        if (dialog.exec() != QDialog::Accepted)
+            return false;
+        duration = frames->value();
+        if (insert)
+            *insert = before->isChecked();
+        return true;
+    }
+
     bool edit_speed(QWidget *parent, ClipTiming &timing, int in, int out, int fps, int minimum, int maximum, bool sequence) {
         QDialog dialog(parent);
         dialog.setWindowTitle("Playback speed and direction");
@@ -99,7 +155,7 @@ namespace acmxvk::timeline {
         media->setCurrentIndex(std::max(0, source));
         auto *import_video = new QPushButton("Import...");
         QObject::connect(import_video, &QPushButton::clicked, &dialog, [&] {
-            const auto path = QFileDialog::getOpenFileName(&dialog, "Import video layer", {}, "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.mxf);;All files (*)");
+            const auto path = QFileDialog::getOpenFileName(&dialog, "Import video or image layer", {}, timeline_media_filter());
             if (path.isEmpty())
                 return;
             for (int i = 0; i < project.media.size(); ++i) {
@@ -111,7 +167,7 @@ namespace acmxvk::timeline {
             Media m;
             const auto error = read_media(path, m);
             if (!error.isEmpty()) {
-                QMessageBox::warning(&dialog, "Import video", error);
+                QMessageBox::warning(&dialog, "Import media", error);
                 return;
             }
             project.media.append(m);
@@ -191,6 +247,9 @@ namespace acmxvk::timeline {
             in->setValue(c.in);
             out->setValue(c.out);
             speed->setEnabled(c.frames() > 0);
+            speed->setText(c.timing.hold ? "Duration..." : "Speed...");
+            in->setEnabled(!c.timing.hold);
+            out->setEnabled(!c.timing.hold);
         };
         const auto update = [&] {
             const int i = list->currentRow();
@@ -218,7 +277,9 @@ namespace acmxvk::timeline {
             if (i < 0)
                 return;
             auto &c = clips[i];
-            if (edit_speed(&dialog, c.timing, c.in, c.out, project.fps, 1, project.fps * 86400 - c.start, false))
+            const int maximum = project.fps * 86400 - c.start;
+            if (c.timing.hold ? edit_duration(&dialog, "Image duration", c.timing.hold, project.fps, 1, maximum)
+                              : edit_speed(&dialog, c.timing, c.in, c.out, project.fps, 1, maximum, false))
                 update();
         });
         QObject::connect(mask, &QPushButton::clicked, &dialog, [&] {
@@ -246,11 +307,18 @@ namespace acmxvk::timeline {
                 const int index = media->currentIndex();
                 if (index < 0)
                     return;
-                int end = std::min(duration, frame + project.source_frames(index));
+                int end = duration;
                 for (const auto &c : clips)
                     if (c.lane == track && c.start > frame)
                         end = std::min(end, c.start);
-                clips.append(VideoClip{index, track, frame, 0, end - frame});
+                VideoClip added{index, track, frame, 0, std::min(end - frame, project.source_frames(index))};
+                if (project.media.at(index).image) {
+                    added.source_alpha = true;
+                    added.timing.hold = std::min(3 * project.fps, end - frame);
+                    if (!edit_duration(&dialog, "Image duration", added.timing.hold, project.fps, 1, end - frame))
+                        return;
+                }
+                clips.append(added);
                 refresh(clips.size() - 1);
             });
         }

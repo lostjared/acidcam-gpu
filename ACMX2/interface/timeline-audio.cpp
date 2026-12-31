@@ -32,7 +32,7 @@ namespace acmxvk::timeline {
         if (output.audio == "none")
             return false;
         const int i = at(first);
-        const auto heard = [&](int index) { return !clips[index].mute && (reactivity.replace_audio() || media[clips[index].source].audio); };
+        const auto heard = [&](int index) { return !clips[index].mute && (reactivity.replace_audio() || clips[index].linked_audio(media[clips[index].source])); };
         if (i >= 0 && source_gain && (heard(i) || (i && first - start(i) < clips[i - 1].transition.frames && heard(i - 1))))
             return true;
         const int pos = timeline_offset + first;
@@ -84,7 +84,7 @@ namespace acmxvk::timeline {
             // Only A1 follows the picture overlap. A2/A3 are mixed once below.
             const auto source = [&](const Clip &c, bool outgoing) {
                 const auto &media = project.media[c.source];
-                if ((c.mute && analysis_lane != 1) || !project.source_gain || (!r.replace_audio() && !media.audio))
+                if ((c.mute && analysis_lane != 1) || !project.source_gain || (!r.replace_audio() && !c.linked_audio(media)))
                     return;
                 const int length = outgoing ? std::min(count, t.frames - local) : count;
                 const int from = local + (outgoing ? c.span() : 0);
