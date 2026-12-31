@@ -5,6 +5,6 @@
 class QWidget;
 
 namespace acmxvk::timeline {
-    bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg);
+    bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log = {});
     void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain);
 } // namespace acmxvk::timeline

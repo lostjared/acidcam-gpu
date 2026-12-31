@@ -195,6 +195,18 @@ MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
 **Preview effects** uses the project processing settings with a silent
 H.264 preview up to 960×540. Only the final render uses the export codecs.
 
+### Timeline log
+
+Click **Show log** in the bottom bar or press `Ctrl+L` to toggle a floating
+console. It shows FFmpeg and ACMXVK commands, progress, warnings and errors.
+The last 5,000 lines stay available while the editor is open, even when the
+console is hidden. Turn off **Auto-scroll** to read earlier output, use
+**Copy all** or **Save log** to keep it, or **Clear** to start fresh. Logs
+can contain full file paths.
+
+During previews and exports, the bottom bar shows progress and a **Cancel**
+button. Closing the log leaves the job running.
+
 ## Requirements
 
 - A C++20 compiler and CMake 3.20 or newer

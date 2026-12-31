@@ -141,6 +141,68 @@ namespace acmxvk::timeline {
             int frame = 0;
         };
 
+        class Console : public QDialog {
+            QPlainTextEdit *output = new QPlainTextEdit;
+            QCheckBox *follow = new QCheckBox("Auto-scroll");
+
+            void showEvent(QShowEvent *event) override {
+                QDialog::showEvent(event);
+                // The scroll range is recalculated when hidden blocks are laid out.
+                QTimer::singleShot(0, this, [this] {
+                    if (follow->isChecked())
+                        output->verticalScrollBar()->setValue(output->verticalScrollBar()->maximum());
+                });
+            }
+
+          public:
+            explicit Console(QWidget *owner) : QDialog(owner, Qt::Tool | Qt::WindowCloseButtonHint | Qt::WindowMaximizeButtonHint) {
+                setWindowTitle("ACMXVK Timeline Log");
+                resize(820, 420);
+                auto *layout = new QVBoxLayout(this);
+                output->setReadOnly(true);
+                output->setMaximumBlockCount(5000);
+                output->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+                output->setStyleSheet("QPlainTextEdit {background:#0b1016; color:#b8efc9; font-size:13px; border:1px solid #364152; padding:6px;}");
+                output->setPlaceholderText("Commands and output from FFmpeg and ACMXVK will appear here.");
+                layout->addWidget(output);
+                auto *actions = new QHBoxLayout;
+                layout->addLayout(actions);
+                actions->addWidget(follow);
+                follow->setChecked(true);
+                connect(follow, &QCheckBox::toggled, this, [this](bool on) {
+                    if (on)
+                        output->verticalScrollBar()->setValue(output->verticalScrollBar()->maximum());
+                });
+                actions->addStretch();
+                auto *copy = new QPushButton("Copy all");
+                auto *save = new QPushButton("Save log...");
+                auto *clear = new QPushButton("Clear");
+                actions->addWidget(copy);
+                actions->addWidget(save);
+                actions->addWidget(clear);
+                connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(output->toPlainText()); });
+                connect(clear, &QPushButton::clicked, output, &QPlainTextEdit::clear);
+                connect(save, &QPushButton::clicked, this, [this] {
+                    const auto path = QFileDialog::getSaveFileName(this, "Save timeline log", "timeline.log", "Log files (*.log);;Text files (*.txt)");
+                    if (path.isEmpty())
+                        return;
+                    QSaveFile file(path);
+                    const auto data = output->toPlainText().toUtf8();
+                    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+                        QMessageBox::warning(this, "Save timeline log", file.errorString());
+                });
+                auto *toggle = new QShortcut(QKeySequence("Ctrl+L"), this);
+                connect(toggle, &QShortcut::activated, this, &QDialog::reject);
+            }
+
+            void append(const QString &text) {
+                auto *scroll = output->verticalScrollBar();
+                const int position = scroll->value();
+                output->appendPlainText(text);
+                scroll->setValue(follow->isChecked() ? scroll->maximum() : position);
+            }
+        };
+
         class Editor : public QDialog {
           public:
             Editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &chain);
@@ -169,6 +231,10 @@ namespace acmxvk::timeline {
             QGroupBox *viewer = new QGroupBox("Source monitor");
             QLabel *monitor = new QLabel;
             QLabel *status = new QLabel;
+            Console *console = new Console(this);
+            QWidget *workspace = new QWidget;
+            QProgressBar *progress = new QProgressBar;
+            QPushButton *cancel = nullptr;
             QListWidget *bin = new QListWidget;
             QListWidget *chain = new QListWidget;
             QComboBox *shaders = new QComboBox;
@@ -235,7 +301,10 @@ namespace acmxvk::timeline {
                           "QPushButton:hover {background:#465a72;} QPushButton:disabled {color:#7c8795;} QListWidget {background:#11161d; color:#dfe7f2; border:1px solid #354254;}"
                           "QListWidget::item {padding:5px;} QListWidget::item:selected {background:#245681;} QSpinBox,QComboBox,QLineEdit {min-height:23px; color:#eef3fa; background:#11161d; border:1px solid #405067; padding:2px;}");
             project.library = library;
-            auto *root = new QVBoxLayout(this);
+            auto *layout = new QVBoxLayout(this);
+            layout->addWidget(workspace, 1);
+            auto *root = new QVBoxLayout(workspace);
+            root->setContentsMargins(0, 0, 0, 0);
             const auto row = [](QBoxLayout *box) {
                 auto *layout = new QHBoxLayout;
                 box->addLayout(layout);
@@ -285,7 +354,7 @@ namespace acmxvk::timeline {
             button(top, "Timeline Properties...", [this] {
                 stop_monitor();
                 Project edited = project;
-                if (!edit_properties(this, edited, tools.ffmpeg) || edited.json(QDir::currentPath()) == project.json(QDir::currentPath()))
+                if (!edit_properties(this, edited, tools.ffmpeg, [this](const QString &text) { console->append(text); }) || edited.json(QDir::currentPath()) == project.json(QDir::currentPath()))
                     return;
                 snapshot();
                 state.frame = qRound(double(state.frame) * edited.fps / project.fps);
@@ -516,7 +585,20 @@ namespace acmxvk::timeline {
             scroll->setFixedHeight(194);
             scroll->viewport()->installEventFilter(this);
             lanes->addWidget(scroll);
-            root->addWidget(status);
+            auto *footer = row(layout);
+            footer->addWidget(status, 1);
+            footer->addWidget(progress);
+            progress->setFixedWidth(200);
+            progress->hide();
+            cancel = button(footer, "Cancel", [this] {
+                cancelled = true;
+                cancel->setEnabled(false);
+                status->setText("Cancelling...");
+            });
+            cancel->hide();
+            auto *toggle = button(footer, "Show log", [this] { console->setVisible(!console->isVisible()); }, QKeySequence("Ctrl+L"));
+            connect(console, &QDialog::finished, this, [toggle] { toggle->setText("Show log"); });
+            connect(toggle, &QPushButton::clicked, this, [this, toggle] { toggle->setText(console->isVisible() ? "Hide log" : "Show log"); });
             status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             status->setText("Add or drop videos. Scrub the ruler, split a clip and select effects for each section.");
             connect(zoom, &QSlider::valueChanged, this, [this] {
@@ -575,7 +657,14 @@ namespace acmxvk::timeline {
             });
             debounce.setSingleShot(true);
             connect(&debounce, &QTimer::timeout, this, [this] { show_video(); });
+            connect(&thumbnailer, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart)
+                    console->append("Thumbnail: " + thumbnailer.errorString());
+            });
             connect(&thumbnailer, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, [this] {
+                const auto errors = thumbnailer.readAllStandardError();
+                if (!errors.isEmpty())
+                    console->append("Thumbnail: " + QString::fromLocal8Bit(errors).trimmed());
                 QPixmap image;
                 image.loadFromData(thumbnailer.readAllStandardOutput(), "PNG");
                 tracks->thumbnails.insert(thumbnail_path, image);
@@ -598,7 +687,9 @@ namespace acmxvk::timeline {
                 if (tracks->thumbnails.contains(m.path))
                     continue;
                 thumbnail_path = m.path;
-                thumbnailer.start(tools.ffmpeg, {"-nostdin", "-v", "error", "-i", m.path, "-map", "0:V:0", "-frames:v", "1", "-vf", "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2", "-f", "image2pipe", "-c:v", "png", "pipe:1"});
+                const QStringList args{"-nostdin", "-v", "error", "-i", m.path, "-map", "0:V:0", "-frames:v", "1", "-vf", "scale=160:90:force_original_aspect_ratio=decrease,pad=160:90:(ow-iw)/2:(oh-ih)/2", "-f", "image2pipe", "-c:v", "png", "pipe:1"};
+                console->append(tool_command(tools.ffmpeg, args));
+                thumbnailer.start(tools.ffmpeg, args);
                 break;
             }
         }
@@ -834,8 +925,15 @@ namespace acmxvk::timeline {
                         select(frame++, false);
                 }
             });
-            connect(proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            // stdout carries raw RGB frames. Only stderr is console text.
+            connect(proc, &QProcess::readyReadStandardError, this, [this, proc] {
+                const auto errors = QString::fromLocal8Bit(proc->readAllStandardError()).trimmed();
+                console->append("Monitor: " + errors);
+                proc->setProperty("lastError", errors.right(300));
+            });
+            connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {
+                    console->append("Monitor: " + proc->errorString());
                     monitor->setText("FFmpeg unavailable. Select FFmpeg path in the media bin.");
                     stop_monitor();
                 }
@@ -844,7 +942,7 @@ namespace acmxvk::timeline {
                 decoder = nullptr;
                 proc->deleteLater();
                 if (code)
-                    monitor->setText(QString::fromLocal8Bit(proc->readAllStandardError()).right(300));
+                    monitor->setText(proc->property("lastError").toString());
                 if (!code && playing && !proxy && first + count < project.frames()) {
                     select(first + count, false);
                     show_video();
@@ -854,6 +952,7 @@ namespace acmxvk::timeline {
                         status->setText("Effects preview finished. Play and scrub show the unprocessed source.");
                 }
             });
+            console->append(tool_command(tools.ffmpeg, args));
             proc->start(tools.ffmpeg, args);
         }
 
@@ -864,6 +963,7 @@ namespace acmxvk::timeline {
             }
             stop_monitor();
             if (!QFileInfo(tools.ffmpeg).isExecutable()) {
+                console->append("FFmpeg executable unavailable: " + tools.ffmpeg);
                 QMessageBox::warning(this, "FFmpeg required", "Choose the FFmpeg executable using FFmpeg path in the media bin.");
                 return;
             }
@@ -893,51 +993,60 @@ namespace acmxvk::timeline {
             }
             cancelled = false;
             rendering = true;
-            auto *progress = new QProgressDialog("Checking media...", "Cancel", 0, 0, this);
-            progress->setWindowTitle(preview ? "Rendering preview" : "Rendering timeline");
-            progress->setWindowModality(Qt::WindowModal);
-            progress->setMinimumWidth(440);
-            progress->setAutoClose(false);
-            progress->setAutoReset(false);
+            // Keep the console accessible while the project is locked for rendering.
+            workspace->setEnabled(false);
+            setAcceptDrops(false);
+            status->setText("Checking media...");
+            console->append("\n[" + QTime::currentTime().toString("HH:mm:ss") + "] " + (preview ? "Preview" : "Render") + "  /  " + destination);
+            progress->setRange(0, 0);
+            progress->reset();
             progress->show();
-            connect(progress, &QProgressDialog::canceled, this, [this] { cancelled = true; });
+            cancel->setEnabled(true);
+            cancel->show();
             auto *watch = new QFutureWatcher<QString>(this);
-            connect(watch, &QFutureWatcher<QString>::finished, this, [this, preview, destination, watch, progress] {
+            connect(watch, &QFutureWatcher<QString>::finished, this, [this, preview, destination, watch] {
                 rendering = false;
+                workspace->setEnabled(true);
+                setAcceptDrops(true);
                 progress->hide();
-                progress->deleteLater();
+                cancel->hide();
                 const QString result = watch->result();
                 watch->deleteLater();
                 if (!result.isEmpty()) {
                     status->setText(cancelled ? "Render cancelled" : "Render failed");
+                    // The process output has already streamed to the console.
+                    console->append(cancelled ? "Render cancelled" : result.section('\n', 0, 0));
                     if (!cancelled) {
                         QMessageBox box(QMessageBox::Warning, "Timeline render", result.section('\n', 0, 0), QMessageBox::Ok, this);
                         box.setDetailedText(result);
                         box.exec();
                     }
                 } else if (preview) {
+                    console->append("Preview ready");
                     status->setText("Playing processed preview (silent)");
                     playing = true;
                     play->setText("Pause");
                     show_video(destination);
                 } else {
+                    console->append("Rendered  /  " + destination);
                     status->setText("Rendered  /  " + destination);
                     status->setToolTip(destination);
                 }
             });
-            worker = QtConcurrent::run([this, job, config = tools, destination, progress] {
-                return acmxvk::timeline::render(job, config, destination, cancelled, [progress](int step, int total, const QString &label) {
+            worker = QtConcurrent::run([this, job, config = tools, destination] {
+                const auto report = [this](int step, int total, const QString &label) {
                     QMetaObject::invokeMethod(
-                        progress,
-                        [progress, step, total, label] {
-                            if (!progress->wasCanceled()) {
-                                progress->setLabelText(label);
+                        this,
+                        [this, step, total, label] {
+                            if (rendering && !cancelled) {
+                                status->setText(label);
                                 progress->setMaximum(total);
                                 progress->setValue(step);
                             }
                         },
                         Qt::QueuedConnection);
-                });
+                };
+                return acmxvk::timeline::render(job, config, destination, cancelled, report, [this](const QString &text) { QMetaObject::invokeMethod(this, [this, text] { console->append(text); }, Qt::QueuedConnection); });
             });
             watch->setFuture(worker);
         }
@@ -993,6 +1102,10 @@ namespace acmxvk::timeline {
         }
 
         void Editor::reject() {
+            if (rendering) {
+                cancel->click();
+                return;
+            }
             if (confirm())
                 QDialog::reject();
         }

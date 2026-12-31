@@ -226,7 +226,16 @@ namespace acmxvk::timeline {
 } // namespace acmxvk::timeline
 
 namespace acmxvk::timeline {
-    QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress) {
+    QString tool_command(const QString &program, const QStringList &arguments) {
+        QStringList words = arguments;
+        words.prepend(program);
+        for (auto &word : words)
+            if (word.isEmpty() || word.contains(' ') || word.contains('"'))
+                word = '"' + word.replace("\"", "\\\"") + '"';
+        return "> " + words.join(' ');
+    }
+
+    QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress, const ToolLog &log) {
         if (project.clips.isEmpty())
             return "Add at least one clip to the timeline.";
         const Output &settings = project.output;
@@ -274,36 +283,60 @@ namespace acmxvk::timeline {
             if (cancel)
                 return "Cancelled";
             progress(step++, total, label);
+            if (log)
+                log(label + "\n" + tool_command(program, args));
             QProcess process;
             process.setWorkingDirectory(work.path());
             process.setProcessChannelMode(QProcess::MergedChannels);
             process.start(program, args);
             if (!process.waitForStarted())
-                return label + "\n" + program + ": " + process.errorString();
-            QByteArray log;
+                return label + " / " + program + ": " + process.errorString();
+            QByteArray tail, pending;
+            // Buffer partial lines across reads, including multibyte text. Both
+            // FFmpeg and ACMXVK can use carriage returns for live progress.
+            const auto drain = [&](bool finished) {
+                const auto bytes = process.readAll();
+                tail = (tail + bytes).right(16384);
+                if (!log)
+                    return;
+                pending += bytes;
+                const auto end = finished || pending.size() > 65536 ? pending.size() : std::max(pending.lastIndexOf('\r'), pending.lastIndexOf('\n')) + 1;
+                if (!end)
+                    return;
+                QString text = QString::fromLocal8Bit(pending.left(end));
+                pending.remove(0, end);
+                text.replace("\r\n", "\n").replace('\r', '\n');
+                while (text.endsWith('\n'))
+                    text.chop(1);
+                if (!text.isEmpty())
+                    log(text);
+            };
             while (process.state() != QProcess::NotRunning) {
                 process.waitForFinished(100);
-                log = (log + process.readAll()).right(16384);
                 if (cancel) {
                     process.kill();
                     process.waitForFinished();
-                    return "Cancelled";
+                    break;
                 }
+                drain(false);
             }
+            drain(true);
+            if (cancel)
+                return "Cancelled";
             if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-                return label + QString(" failed (exit %1)\n").arg(process.exitCode()) + QString::fromLocal8Bit(log);
+                return label + QString(" failed (exit %1)\n").arg(process.exitCode()) + QString::fromLocal8Bit(tail);
             return {};
         };
 
         const QString fps = QString::number(project.fps);
-        const QStringList quiet{"-nostdin", "-hide_banner", "-v", "error", "-xerror"};
+        const QStringList ffmpeg_options{"-nostdin", "-hide_banner", "-v", log ? "info" : "error", "-xerror"};
         QByteArray videos, audio;
         bool any_audio = false;
         for (const Clip &clip : project.clips)
             any_audio |= project.media[clip.source].audio && !clip.mute;
         any_audio &= settings.audio != "none";
         // Check encoder availability, driver support and the muxer before processing a long edit.
-        QStringList trial = quiet;
+        QStringList trial = ffmpeg_options;
         trial << "-f" << "lavfi" << "-i" << QString("color=s=%1x%2:r=%3").arg(project.size.width()).arg(project.size.height()).arg(fps);
         if (any_audio)
             trial << "-f" << "lavfi" << "-i" << "anullsrc=r=48000:cl=stereo";
@@ -320,7 +353,7 @@ namespace acmxvk::timeline {
             const QString sound = "audio" + id + ".wav";
             const int video_frames = c.frames() + (i == 0 ? warning_frames : 0);
             const QString label = QString("Clip %1 of %2  /  %3").arg(i + 1).arg(project.clips.size()).arg(QFileInfo(m.path).fileName());
-            QStringList prepare = quiet;
+            QStringList prepare = ffmpeg_options;
             // Seek to a whole second before the cut and trim after resampling. This
             // preserves the frame on either side of a split between source timestamps.
             const int seek = std::max(0, c.in / project.fps - 1);
@@ -355,7 +388,7 @@ namespace acmxvk::timeline {
             const auto check = acmx2::media::probe(work.filePath(video), false);
             const double actual = check.json["format"].toObject()["duration"].toString().toDouble();
             if (!check || qRound64(actual * project.fps) != video_frames)
-                return label + "\nUnexpected frame duration in " + video + ". " + check.error;
+                return label + " / Unexpected frame duration in " + video + ". " + check.error;
             videos += "file " + video.toLatin1() + "\nduration " + seconds(video_frames, project.fps).toLatin1() + "\n";
             if (any_audio)
                 audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.frames(), project.fps).toLatin1() + "\n";
@@ -366,7 +399,7 @@ namespace acmxvk::timeline {
         };
         if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)))
             return "Could not write the temporary edit lists. Check available disk space.";
-        QStringList encode = quiet;
+        QStringList encode = ffmpeg_options;
         const QString result = "result." + settings.container;
         encode << "-progress" << "frames.txt" << "-f" << "concat" << "-i" << "video.txt";
         if (any_audio)

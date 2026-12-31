@@ -93,6 +93,8 @@ int main(int argc, char **argv) {
     copy.processing.layers = 65;
     if (copy.output.validate().isEmpty() || copy.processing.validate().isEmpty())
         return 23;
+    if (tool_command("My tools/ffmpeg", {"-i", "first clip.mov", "cut.mkv"}) != R"(> "My tools/ffmpeg" -i "first clip.mov" cut.mkv)")
+        return 24;
 
     // Optional integration run: ffmpeg, acmxvk, assets, video with audio, silent video, destination, [ONNX YAML].
     if (argc == 1)
@@ -152,11 +154,14 @@ int main(int argc, char **argv) {
         return 10;
     if (error.isEmpty() && render(p, tools, temp.filePath("cancelled." + p.output.container), true, [](int, int, const QString &) {}) != "Cancelled")
         return 14;
+    QString console;
     if (error.isEmpty())
-        error = render(p, tools, paths[6], false, [](int, int, const QString &line) { std::cout << line.toStdString() << std::endl; });
+        error = render(p, tools, paths[6], false, [](int, int, const QString &line) { std::cout << line.toStdString() << std::endl; }, [&](const QString &text) { console += text + '\n'; });
     if (!error.isEmpty()) {
         std::cerr << error.toStdString();
         return 11;
     }
+    if (!console.contains("--headless") || !console.contains("acmxvk:") || !console.contains("frame=") || console.contains('\r'))
+        return 25;
     return 0;
 }

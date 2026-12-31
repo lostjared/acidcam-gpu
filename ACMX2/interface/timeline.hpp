@@ -106,6 +106,8 @@ namespace acmxvk::timeline {
     QString load(const QString &path, Project &result);
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});
     using Progress = std::function<void(int, int, const QString &)>;
+    using ToolLog = std::function<void(const QString &)>;
+    QString tool_command(const QString &program, const QStringList &arguments);
     // Blocking worker. The destination is published only after the final mux succeeds.
-    QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress);
+    QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress, const ToolLog &log = {});
 } // namespace acmxvk::timeline

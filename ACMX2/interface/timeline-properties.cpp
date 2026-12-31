@@ -3,13 +3,22 @@
 
 namespace acmxvk::timeline {
     namespace {
-        QString query(const QString &ffmpeg, const QStringList &arguments) {
+        QString query(const QString &ffmpeg, const QStringList &arguments, const ToolLog &log) {
             QProcess process;
             process.setProcessChannelMode(QProcess::MergedChannels);
-            process.start(ffmpeg, QStringList{"-hide_banner"} + arguments);
-            if (!process.waitForFinished(4000) || process.exitCode() != 0)
-                return {};
-            return QString::fromLocal8Bit(process.readAll());
+            const auto args = QStringList{"-hide_banner"} + arguments;
+            if (log)
+                log(tool_command(ffmpeg, args));
+            process.start(ffmpeg, args);
+            const bool finished = process.waitForFinished(4000);
+            const auto result = QString::fromLocal8Bit(process.readAll());
+            if (log) {
+                if (!result.isEmpty())
+                    log(result.trimmed());
+                if (!finished)
+                    log(process.errorString());
+            }
+            return finished && process.exitCode() == 0 ? result : QString();
         }
 
         QString dimensions(QSize size) { return QString("%1x%2").arg(size.width()).arg(size.height()); }
@@ -90,7 +99,7 @@ namespace acmxvk::timeline {
         }
     } // namespace
 
-    bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg) {
+    bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log) {
         QDialog dialog(parent);
         dialog.setWindowTitle("ACMXVK Timeline Properties");
         dialog.setMinimumWidth(585);
@@ -216,7 +225,7 @@ namespace acmxvk::timeline {
         QObject::connect(history, &QComboBox::currentTextChanged, &dialog, history_changed);
         history_changed();
 
-        const QString report = query(ffmpeg, {"-encoders"});
+        const QString report = query(ffmpeg, {"-encoders"}, log);
         QSet<QString> installed;
         for (const auto &line : report.split('\n')) {
             const auto fields = line.simplified().split(' ');
@@ -285,7 +294,7 @@ namespace acmxvk::timeline {
         QObject::connect(mode, &QComboBox::currentTextChanged, &dialog, rate_changed);
         QObject::connect(audio, &QComboBox::currentTextChanged, &dialog, audio_changed);
         QObject::connect(help, &QPushButton::clicked, &dialog, [&] {
-            const auto details = query(ffmpeg, {"-h", "encoder=" + encoder->currentText()});
+            const auto details = query(ffmpeg, {"-h", "encoder=" + encoder->currentText()}, log);
             QDialog info(&dialog);
             info.setWindowTitle(encoder->currentText() + " encoder options");
             info.resize(780, 540);
