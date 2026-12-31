@@ -797,9 +797,7 @@ if(TIFF)
 
         set(ACMX2_TIFF_TARGET PkgConfig::TIFF)
     else()
-        find_package(TIFF CONFIG REQUIRED)
-
-        set(TIFF_FOUND TRUE)
+        find_package(TIFF REQUIRED)
 
         if(TARGET TIFF::TIFF)
             set(ACMX2_TIFF_TARGET TIFF::TIFF)

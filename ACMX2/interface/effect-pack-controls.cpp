@@ -78,7 +78,7 @@ void EffectPackControls::set_pack(const QString &id, const QString &name, const 
     controls = definitions;
     this->persist_user_values = persist_user_values;
     control_values.clear();
-    QSettings settings("LostSideDead", "acmx2");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "LostSideDead", "acmx2");
     const QVariantMap saved = persist_user_values ? settings.value(settings_key(pack_id)).toMap() : QVariantMap{};
     for (const EffectPackControlDefinition &control : controls) {
         bool valid = false;
@@ -137,7 +137,7 @@ void EffectPackControls::save_values() const {
     for (int index = 0; index < controls.size(); ++index) {
         saved.insert(controls[index].id, control_values[index]);
     }
-    QSettings settings("LostSideDead", "acmx2");
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "LostSideDead", "acmx2");
     settings.setValue(settings_key(pack_id), saved);
 }
 

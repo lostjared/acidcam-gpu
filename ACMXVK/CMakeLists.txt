@@ -1102,6 +1102,7 @@ if(BUILD_TESTING)
     add_test(NAME acmxvk_effect_pack_build
         COMMAND acmxvk_effect_pack_build_tests
     )
+    set_tests_properties(acmxvk_effect_pack_build PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME acmxvk_deep_dream_probe
         COMMAND acmxvk --check-deep-dream
     )

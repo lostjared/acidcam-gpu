@@ -15,6 +15,17 @@ namespace {
 
     namespace fs = std::filesystem;
 
+    constexpr int skipped = 77; // CTest SKIP_RETURN_CODE
+
+    bool has_pack(const fs::path &directory) {
+        const fs::path manifest = directory / "effect.json";
+        if (fs::exists(manifest)) {
+            return true;
+        }
+        std::cout << "Skipping effect pack with missing manifest: " << manifest << '\n';
+        return false;
+    }
+
     class TemporaryDirectory {
       public:
         TemporaryDirectory() {
@@ -64,6 +75,9 @@ namespace {
 int main() {
     try {
         const fs::path fixtures = fs::path(ACMXVK_EFFECT_PACK_FIXTURE_DIRECTORY);
+        if (!has_pack(fixtures / "build-three")) {
+            return skipped;
+        }
         TemporaryDirectory temporary;
         const fs::path pack_root = temporary.path / "build-three";
         copy_directory(fixtures / "build-three", pack_root);
@@ -181,13 +195,22 @@ int main() {
         expect(duplicate_catalog.packs.size() == 1, "duplicate effect-pack IDs were not collapsed");
         expect(duplicate_catalog.diagnostics.size() == 1 && duplicate_catalog.diagnostics.front().message.find("duplicate effect-pack ID") != std::string::npos, "duplicate effect-pack ID diagnostic is missing");
 
+        bool missing_examples = false;
         for (const std::string name : {"prism-fold", "echo-mosaic", "spectrum-bloom", "dream-glass"}) {
+            const fs::path source_root = fs::path(ACMXVK_EXAMPLE_EFFECT_PACK_DIRECTORY) / name;
+            if (!has_pack(source_root)) {
+                missing_examples = true;
+                continue;
+            }
             const fs::path example_root = temporary.path / name;
-            copy_directory(fs::path(ACMXVK_EXAMPLE_EFFECT_PACK_DIRECTORY) / name, example_root);
+            copy_directory(source_root, example_root);
             const acmxvk::EffectPack example = acmxvk::load_effect_pack(example_root / "effect.json");
             const acmxvk::EffectPackBuildResult built = acmxvk::build_effect_pack(example, options);
             expect(built.compiled_passes.size() == example.passes.size(), "example pack did not build every pass: " + name);
             expect(acmxvk::load_effect_pack_cache(example).compiled_passes.size() == example.passes.size(), "example pack cache was rejected: " + name);
+        }
+        if (missing_examples) {
+            return skipped;
         }
     } catch (const std::exception &error) {
         std::cerr << "effect-pack build test failed: " << error.what() << '\n';

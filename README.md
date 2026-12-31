@@ -330,11 +330,46 @@ builds both engines and the interface into a local prefix:
 ```
 
 `build-project-macos-pcons.py` is available for the corresponding Pcons build.
-Windows builds support MSYS2 UCRT64 and native MSVC dependency workflows; see
-the [ACMX2 Windows guide](ACMX2/README.md#windows-msys2-ucrt64) and
-[ACMXVK MSVC/vcpkg guide](ACMXVK/README.md#windows-msvc-and-vcpkg) for commands
-and runtime layout. Build each backend's dependencies with the matching
-compiler and architecture.
+
+### Windows with MSVC and vcpkg
+
+Run [build-project-windows.ps1](build-project-windows.ps1) from an **x64
+Visual Studio Developer PowerShell**. It configures and builds both engines,
+the Qt launcher, and MIDI Map in Release mode with Ninja. It stages the
+executables, vcpkg runtime DLLs, Qt plugins, and data under
+`build\windows\install`. Audio, MIDI, WebP, and TIFF are enabled.
+
+1. Install the MSVC C++ tools, Windows SDK, CMake 3.24 or newer, Ninja,
+   and Vulkan SDK 1.4 with `glslc` on `PATH`.
+2. Use a classic vcpkg tree with the `x64-windows` triplet. The main ports
+   are `ffmpeg`, `pkgconf`, `opencv4`, `glm`, `jsoncpp`, `libpng`, `zlib`,
+   `sdl2`, `sdl2-image`, `sdl2-ttf`, `sdl2-mixer`, `sdl3`, `sdl3-ttf`,
+   `sdl3-mixer`, `rtaudio`, `rtmidi`, `libwebp`, `tiff`, and
+   `qtbase[windeployqt]`. For `-Dnn`, include `opencv4[dnn]` and `yaml-cpp`.
+3. Install [libmx2](https://github.com/lostjared/libmx2) with OpenGL and
+   [MXVK](https://github.com/lostjared/MXVK) with the
+   [required HDR APIs](ACMXVK/README.md#build) into the same dependency
+   prefix using that toolchain. The engines build this repository's MXWrite.
+
+```powershell
+.\build-project-windows.ps1 -VcpkgRoot C:\vcpkg -DependencyPrefix "$HOME\mxvk-install"
+.\build\windows\install\bin\acmx2_interface.exe
+```
+
+For CUDA filters, install the NVIDIA CUDA Toolkit, use CUDA-enabled MXVK
+and OpenCV with the `contrib` and `cuda` features, and add `-Cuda`. Keep
+the CUDA runtime and any cuDNN DLLs required by your OpenCV build on `PATH`.
+The script builds the local acidcam-gpu library first. It targets the detected
+GPU unless you supply `-CudaArchitectures`. For example, to build with CUDA
+and OpenCV DNN using the default dependency prefix above, run
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\build-project-windows.ps1 -VcpkgRoot C:\vcpkg -Cuda -Dnn
+```
+
+Use a fresh `-BuildRoot` when switching toolchains or dependency prefixes.
+For individual backend builds, see the [ACMX2 MSYS2 guide](ACMX2/README.md#windows-msys2-ucrt64)
+and [ACMXVK MSVC guide](ACMXVK/README.md#windows-msvc-and-vcpkg).
 
 ## Optional acceleration and AI
 
