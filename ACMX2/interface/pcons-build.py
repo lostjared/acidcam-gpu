@@ -139,6 +139,8 @@ app = project.QtProgram(
         "timeline-random-dialog.cpp",
         "timeline-thumbnails.cpp",
         "timeline-video.cpp",
+        "timeline-mask.cpp",
+        "timeline-mask-dialog.cpp",
         "timeline-video-dialog.cpp",
         "timeline-adjustments-dialog.cpp",
         "timeline-audio.cpp",

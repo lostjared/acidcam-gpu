@@ -198,6 +198,77 @@ static bool write_video(const QString &path) {
     return true;
 }
 
+static bool test_masks() {
+    RegionMask left{"rectangle", 0, 0, 500, 1000};
+    const auto raw = left.matte({8, 4});
+    if (raw.size() != 48 || raw.left(8) != QByteArray::fromHex("ffffffff00000000") ||
+        raw.mid(32, 4) != QByteArray::fromHex("ffff0000") || raw.mid(40, 4) != raw.mid(32, 4))
+        return false;
+    RegionMask oval{"ellipse", 0, 0, 1000, 1000, 50};
+    const auto soft = oval.matte({20, 20});
+    if (soft[0] != 0 || soft[210] != char(255) || soft[202] != char(126))
+        return false;
+    oval.inverted = true;
+    const auto inverse = oval.matte({20, 20});
+    for (int i = 0; i < 400; ++i)
+        if (int(static_cast<unsigned char>(soft[i])) + int(static_cast<unsigned char>(inverse[i])) != 255)
+            return false;
+    for (const auto &key : {"shape", "x", "y", "width", "height", "feather", "invert"}) {
+        auto bad = left.json();
+        bad[key] = 1001;
+        RegionMask checked;
+        if (checked.read(bad))
+            return false;
+    }
+    QTemporaryDir temp;
+    const auto path = temp.filePath("mask.y4m");
+    if (!write_video(path))
+        return false;
+    Project p;
+    p.media.append(Media{path, 0.2, false, QSize(16, 16)});
+    p.clips = {Clip{0, 0, 6}};
+    p.clips[0].shaders << "test.frag.spv";
+    p.clips[0].mask = left;
+    if (p.json(temp.path())["version"].toInt() != 11)
+        return false;
+    p.video_clips = {{0, 2, 0, 0, 6, oval, true}, {0, 3, 1, 0, 3, left}};
+    Adjustment layer;
+    layer.effects = p.clips[0];
+    layer.effects.mask = oval;
+    p.adjustments.append(layer);
+    const auto saved = p.json(temp.path());
+    QFile file(temp.filePath("masks.acmxtimeline"));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(saved).toJson());
+    file.close();
+    Project loaded;
+    if (!load(file.fileName(), loaded).isEmpty() || loaded.json(temp.path()) != saved ||
+        !loaded.video_clips[0].source_alpha || loaded.adjustments[0].effects.mask.json() != oval.json())
+        return false;
+    const auto filter = loaded.composite_arguments(loaded.visible_video(), 0).join(" ");
+    if (!filter.contains("alphaextract") || filter.count("maskedmerge") != 2 || !filter.contains("overlay2.yuv"))
+        return false;
+    EffectPreset preset{p.clips[0], p.processing}, copy;
+    const auto fx = temp.filePath("masked.acmxfx");
+    if (!preset.save(fx).isEmpty() || !copy.load(fx).isEmpty() || copy.clip.mask.json() != left.json())
+        return false;
+    PreviewCache cache;
+    cache.begin(preview_job(p, 1), {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    p.video_clips[0].source_alpha = false;
+    if (cache.active.matches(p, {}))
+        return false;
+    p.video_clips[0].source_alpha = true;
+    p.adjustments[0].effects.mask.feather = 25;
+    if (cache.active.matches(p, {}))
+        return false;
+    p.adjustments[0].effects.mask = oval;
+    p.clips[0].mask.x = 100;
+    return !cache.active.matches(p, {}) && p.split(3) && p.clips[1].mask.x == 100;
+}
+
 static bool test_adjustments() {
     QTemporaryDir temp;
     const auto path = temp.filePath("base.y4m");
@@ -882,6 +953,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_masks())
+        return 49;
     if (!test_adjustments())
         return 48;
     if (!test_video_tracks())

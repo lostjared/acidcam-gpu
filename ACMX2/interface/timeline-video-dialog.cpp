@@ -3,7 +3,7 @@
 #include <algorithm>
 
 namespace acmxvk::timeline {
-    bool edit_video_tracks(QWidget *parent, Project &project, int frame, int selected, int source, bool &preview) {
+    bool edit_video_tracks(QWidget *parent, Project &project, const Tools &tools, int frame, int selected, int source, bool &preview) {
         QDialog dialog(parent);
         dialog.setWindowTitle("Video tracks");
         dialog.resize(670, 510);
@@ -86,6 +86,9 @@ namespace acmxvk::timeline {
         auto *start = field("Start");
         auto *in = field("In");
         auto *out = field("Out (exclusive)");
+        auto *mask = new QPushButton("Mask...");
+        mask->setToolTip("Draw a mask or use this video's alpha channel.");
+        fields->addWidget(mask);
         auto *remove = new QPushButton("Remove");
         fields->addWidget(remove);
         auto *message = new QLabel;
@@ -107,7 +110,12 @@ namespace acmxvk::timeline {
             message->setText(issue.isEmpty() ? "Drag clips on the timeline to move them. Double-click to edit." : issue);
         };
         const auto label = [&](const VideoClip &c) {
-            return QString("V%1    %2 - %3    /    %4 frames    /    %5").arg(c.lane).arg(c.start).arg(c.end() - 1).arg(c.frames()).arg(QFileInfo(project.media[c.source].path).fileName());
+            auto text = QString("V%1    %2 - %3    /    %4 frames    /    %5").arg(c.lane).arg(c.start).arg(c.end() - 1).arg(c.frames()).arg(QFileInfo(project.media[c.source].path).fileName());
+            if (c.mask.active())
+                text += "    /    " + c.mask.shape;
+            if (c.source_alpha)
+                text += "    /    Source alpha";
+            return text;
         };
         const auto select = [&](int i) {
             for (int j = 0; j < fields->count(); ++j)
@@ -141,6 +149,14 @@ namespace acmxvk::timeline {
         for (auto *spin : {start, in, out})
             QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), &dialog, update);
         QObject::connect(list, &QListWidget::currentRowChanged, &dialog, select);
+        QObject::connect(mask, &QPushButton::clicked, &dialog, [&] {
+            const int i = list->currentRow();
+            if (i < 0)
+                return;
+            auto &c = clips[i];
+            if (edit_mask(&dialog, project, tools, frame, c.mask, &c))
+                list->item(i)->setText(label(c));
+        });
         const auto refresh = [&](int index) {
             const QSignalBlocker block(list);
             list->clear();

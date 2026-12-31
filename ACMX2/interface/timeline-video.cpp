@@ -23,6 +23,8 @@ namespace acmxvk::timeline {
         int ends[2] = {};
         const int limit = 86400 * fps;
         for (const auto &c : sorted) {
+            if (!c.mask.valid())
+                return "Invalid video mask.";
             if (c.lane < 2 || c.lane > 3 || c.source < 0 || c.source >= media.size() || c.start < 0 || c.start >= limit ||
                 c.in < 0 || c.out <= c.in || c.out > source_frames(c.source) || c.end() > limit)
                 return "Invalid video track, media source, position or trim.";
@@ -37,8 +39,14 @@ namespace acmxvk::timeline {
         QJsonArray tracks, layers;
         for (const auto &t : video_tracks)
             tracks.append(QJsonObject{{"blend", t.blend}, {"opacity", t.opacity}, {"visible", t.visible}});
-        for (const auto &c : video_clips)
-            layers.append(QJsonObject{{"source", c.source}, {"lane", c.lane}, {"start", c.start}, {"in", c.in}, {"out", c.out}});
+        for (const auto &c : video_clips) {
+            QJsonObject item{{"source", c.source}, {"lane", c.lane}, {"start", c.start}, {"in", c.in}, {"out", c.out}};
+            if (c.mask.active())
+                item["mask"] = c.mask.json();
+            if (c.source_alpha)
+                item["source_alpha"] = true;
+            layers.append(item);
+        }
         object["video_tracks"] = tracks;
         object["video_clips"] = layers;
     }
@@ -56,7 +64,11 @@ namespace acmxvk::timeline {
         video_clips.clear();
         for (const auto &value : object["video_clips"].toArray()) {
             const auto c = value.toObject();
-            video_clips.append(VideoClip{c["source"].toInt(-1), c["lane"].toInt(), c["start"].toInt(-1), c["in"].toInt(-1), c["out"].toInt(-1)});
+            VideoClip clip{c["source"].toInt(-1), c["lane"].toInt(), c["start"].toInt(-1), c["in"].toInt(-1), c["out"].toInt(-1)};
+            if (!clip.mask.read(c["mask"]) || (c.contains("source_alpha") && !c["source_alpha"].isBool()))
+                return "Invalid video mask or source alpha setting.";
+            clip.source_alpha = c["source_alpha"].toBool();
+            video_clips.append(clip);
         }
         return validate_video();
     }
@@ -74,7 +86,8 @@ namespace acmxvk::timeline {
     // Input 0 is the processed V1 edit, including any warning frames. Align
     // every input on an integer frame clock, even for previews inside a trim.
     QStringList Project::composite_arguments(const QVector<VideoClip> &batch, int intro) const {
-        QStringList args, graph;
+        QStringList args, graph, masks;
+        int mask_input = batch.size();
         const int stop = timeline_offset + frames();
         graph << QString("[0:v]format=yuv420p,setsar=1,settb=1/%1,setpts=N[v0]").arg(fps);
         for (int i = 0; i < batch.size(); ++i) {
@@ -87,14 +100,49 @@ namespace acmxvk::timeline {
             const int skip = source - seek * fps;
             const int offset = intro + first - timeline_offset;
             args << "-ss" << QString::number(seek) << "-i" << media[c.source].path;
-            const QString base = QString("[v%1]").arg(i);
-            const QString out = QString("[v%1]").arg(i + 1);
+            const QString previous = QString("[v%1]").arg(i);
+            const QString next = QString("[v%1]").arg(i + 1);
             const QString id = QString::number(i + 1);
+            const bool masked = c.mask.active() || c.source_alpha;
+            const QString base = masked ? "[base" + id + "]" : previous;
+            const QString out = masked ? "[out" + id + "]" : next;
+            const QString original = "[original" + id + "]";
+            if (masked)
+                graph << previous + "split" + original + base;
             const QString layer = "[layer" + id + "]";
             const bool normal = track.blend == "normal";
+            const QString format = normal ? "yuv420p" : "gbrp";
+            auto scale = processing.scale_filter(size);
+            if (c.source_alpha) {
+                if (processing.fit == "fit")
+                    scale += ":color=black@0";
+                scale = "format=yuva420p," + scale;
+            }
             const auto input = QString("[%1:V:0]fps=%2:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%3:end_frame=%4,%5,setsar=1,format=%6,settb=1/%2,setpts=N+%7")
-                                   .arg(id).arg(fps).arg(skip).arg(skip + length).arg(processing.scale_filter(size), normal ? "yuv420p" : "gbrp").arg(offset);
-            graph << input + layer;
+                                   .arg(id).arg(fps).arg(skip).arg(skip + length).arg(scale, c.source_alpha ? QString("yuva420p") : format).arg(offset);
+            QString matte;
+            if (c.source_alpha) {
+                graph << input + ",split[picture" + id + "][alpha" + id + "]";
+                graph << "[picture" + id + "]format=" + format + layer;
+                // maskedmerge expects the third input at frame zero. The blend
+                // below already passes the base through before this clip starts.
+                matte = "[coverage" + id + "]";
+                graph << "[alpha" + id + "]alphaextract,setpts=N,tpad=start=" + QString::number(offset) +
+                             ":start_mode=clone,mergeplanes=format=yuv444p,scale=in_range=limited:out_range=limited:flags=area,format=yuv420p" + matte;
+            } else {
+                graph << input + layer;
+            }
+            if (c.mask.active()) {
+                masks << RegionMask::input("overlay" + id + ".yuv", size, fps);
+                const auto shape = QString("[%1:v]").arg(++mask_input);
+                if (matte.isEmpty()) {
+                    matte = shape;
+                } else {
+                    const QString combined = "[combined" + id + "]";
+                    graph << matte + shape + "blend=all_mode=multiply" + combined;
+                    matte = combined;
+                }
+            }
             // Normal weights the first input. The other modes interpolate
             // between that input and the result of the RGB blend operation.
             const double opacity = (normal ? 100 - track.opacity : track.opacity) / 100.0;
@@ -112,8 +160,10 @@ namespace acmxvk::timeline {
                 graph << keep + mix + QString("blend=all_mode=normal:all_opacity=0:enable='between(t,(%1-0.5)/%3,(%2-0.5)/%3)'")
                                              .arg(offset).arg(offset + length).arg(fps) + out;
             }
+            if (masked)
+                graph << original + out + matte + "maskedmerge" + next;
         }
-        args << "-filter_complex" << graph.join(';') << "-map" << QString("[v%1]").arg(batch.size()) << "-an" << "-r" << QString::number(fps) << "-c:v" << "ffv1";
+        args << masks << "-filter_complex" << graph.join(';') << "-map" << QString("[v%1]").arg(batch.size()) << "-an" << "-r" << QString::number(fps) << "-c:v" << "ffv1";
         return args;
     }
 } // namespace acmxvk::timeline

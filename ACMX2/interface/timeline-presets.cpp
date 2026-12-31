@@ -28,6 +28,8 @@ namespace acmxvk::timeline {
                 lines << QString("  %1   /   %2   /   strength %3").arg(d.layer, quantity(d.iterations, "iteration")).arg(d.strength);
             }
             lines << QString("Clip texture history  /  %1").arg(c.history ? "On" : "Off");
+            if (c.mask.active())
+                lines << QString("Mask  /  %1%2  /  %3% feather").arg(c.mask.shape, c.mask.inverted ? " (inverted)" : "").arg(c.mask.feather);
             lines << quantity(c.animation.count(), "keyframe") + " over " + quantity(c.frames(), "frame");
             if (!c.animation.curves.isEmpty())
                 lines << "  " + c.animation.curves.keys().join(", ");

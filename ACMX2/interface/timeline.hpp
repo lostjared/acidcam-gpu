@@ -48,6 +48,21 @@ namespace acmxvk::timeline {
     const QList<QPair<QString, QString>> &transition_types();
     QStringList transition_arguments(const Transition &transition, int fps, const QString &previous, int start, const QString &current, int length);
 
+    // Bounds are in thousandths of the fitted picture. Feather is a percentage
+    // of the smaller radius and softens the edge towards the inside.
+    struct RegionMask {
+        QString shape;
+        int x = 200, y = 200, width = 600, height = 600;
+        int feather = 0;
+        bool inverted = false;
+        bool active() const { return !shape.isEmpty(); }
+        bool valid() const;
+        QJsonObject json() const;
+        bool read(const QJsonValue &value);
+        QByteArray matte(QSize size) const;
+        static QStringList input(const QString &file, QSize size, int fps);
+    };
+
     // In and out are project-frame boundaries. Out is excluded.
     struct Clip {
         int source = 0;
@@ -64,6 +79,7 @@ namespace acmxvk::timeline {
         double initial_time = 0; // Shader clock at the start of a preview cut.
         Transition transition;
         QStringList morph_shaders;
+        RegionMask mask;
         int frames() const { return out - in; }
         int span() const { return frames() - transition.frames; } // Until the next clip starts.
         bool morphing() const { return !morph_shaders.isEmpty() && animation.curves.contains("morph"); }
@@ -137,6 +153,8 @@ namespace acmxvk::timeline {
         int start = 0;
         int in = 0;
         int out = 0;
+        RegionMask mask;
+        bool source_alpha = false;
         int frames() const { return out - in; }
         int end() const { return start + frames(); }
         bool overlaps(int first, int last) const { return start < last && end() > first; }

@@ -51,6 +51,8 @@ namespace acmxvk::timeline {
         }
 
         QString validate_effects(const Clip &clip) {
+            if (!clip.mask.valid())
+                return "Invalid effect mask.";
             const QStringList modes{"edge", "human", "background", "onnx"};
             if (!clip.dnn.isEmpty() && !modes.contains(clip.dnn))
                 return "Unknown DNN mode.";
@@ -321,6 +323,8 @@ namespace acmxvk::timeline {
             fx["dream"] = dream_json(dream, base);
         if (!animation.curves.isEmpty())
             fx["keyframes"] = animation.json();
+        if (mask.active())
+            fx["mask"] = mask.json();
         return fx;
     }
 
@@ -328,6 +332,8 @@ namespace acmxvk::timeline {
         if (!fx["shaders"].isArray())
             return "Invalid shader chain.";
         Clip parsed;
+        if (!parsed.mask.read(fx["mask"]))
+            return "Invalid effect mask.";
         for (const auto &name : fx["shaders"].toArray())
             parsed.shaders.append(name.toString());
         if (fx.contains("morph_shaders")) {
@@ -355,6 +361,7 @@ namespace acmxvk::timeline {
 
     void Clip::copy_effects(const Clip &other, bool replace_keys) {
         shaders = other.shaders;
+        mask = other.mask;
         morph_shaders = other.morph_shaders;
         dnn = other.dnn;
         model = other.model;
@@ -388,7 +395,7 @@ namespace acmxvk::timeline {
         Keyframes checked;
         if (!checked.read(fx["keyframes"].toObject(), clip.frames()))
             return "Invalid keyframe time, value or parameter.";
-        const int version = !clip.morph_shaders.isEmpty() || clip.animation.curves.contains("morph") ? 2 : 1;
+        const int version = clip.mask.active() ? 3 : (!clip.morph_shaders.isEmpty() || clip.animation.curves.contains("morph") ? 2 : 1);
         const QJsonObject data{{"format", "acmxvk-timeline-effects"}, {"version", version}, {"frames", clip.frames()},
                                {"effects", fx}, {"processing", processing.json()}};
         const auto bytes = QJsonDocument(data).toJson(QJsonDocument::Compact);
@@ -411,8 +418,8 @@ namespace acmxvk::timeline {
         EffectPreset parsed;
         parsed.clip.out = data["frames"].toInt();
         const int version = data["version"].toInt();
-        if (data["format"] != "acmxvk-timeline-effects" || version < 1 || version > 2 || parsed.clip.out < 1 || parsed.clip.out > max_preset_frames)
-            return "Expected an ACMXVK timeline effect preset (version 1 or 2).";
+        if (data["format"] != "acmxvk-timeline-effects" || version < 1 || version > 3 || parsed.clip.out < 1 || parsed.clip.out > max_preset_frames)
+            return "Expected an ACMXVK timeline effect preset (versions 1 through 3).";
         const auto fx = data["effects"].toObject();
         if (!fx["dnn"].isString() || !fx["model"].isString() || !fx["gpu"].isString() || !fx["history"].isBool() || (!fx["dnn"].toString().isEmpty() && fx["model"].toString().trimmed().isEmpty()))
             return "Invalid or incomplete clip effects.";
@@ -471,6 +478,10 @@ namespace acmxvk::timeline {
             version = 9;
         if (!adjustments.isEmpty())
             version = 10;
+        if (std::any_of(clips.cbegin(), clips.cend(), [](const Clip &c) { return c.mask.active(); }) ||
+            std::any_of(adjustments.cbegin(), adjustments.cend(), [](const Adjustment &a) { return a.effects.mask.active(); }) ||
+            std::any_of(video_clips.cbegin(), video_clips.cend(), [](const VideoClip &c) { return c.mask.active() || c.source_alpha; }))
+            version = 11;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -507,8 +518,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 10 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 10).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 11 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 11).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -807,6 +818,7 @@ namespace acmxvk::timeline {
         const int warning_frames = settings.warning ? 4 * project.fps : 0;
         const auto needs_engine = [&](int i) { return project.clips[i].primary_processed() || fx.mitigation || (i == 0 && settings.warning); };
         const auto blend = [](const Clip &c) { return c.processed() && c.animation.curves.contains("strength"); };
+        const auto masked = [](const Clip &c) { return c.processed() && c.mask.active(); };
         const auto write = [&](const QString &name, const QByteArray &bytes) {
             QFile file(work.filePath(name));
             return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
@@ -818,7 +830,7 @@ namespace acmxvk::timeline {
         int step = 0, total = project.clips.size() + 2 + int(need_track) + batches;
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &c = project.clips[i];
-            total += int(needs_engine(i)) + int(blend(c)) + int(mix && any_audio && c.span()) + int(source_reaction && c.span());
+            total += int(needs_engine(i)) + int(blend(c)) + int(masked(c)) + int(mix && any_audio && c.span()) + int(source_reaction && c.span());
             if (c.morphing())
                 total += 2; // Render B and mix the two processed chains.
             total += int(c.span() && (c.transition.frames || (i && project.clips[i - 1].transition.frames)));
@@ -828,7 +840,7 @@ namespace acmxvk::timeline {
         };
         for (const auto &layer : adjustments) {
             const auto &c = layer.effects;
-            total += 1 + int(!replaces_picture(layer)) + int(c.primary_processed() || fx.mitigation) + int(blend(c)) + (c.morphing() ? 2 : 0);
+            total += 1 + int(!replaces_picture(layer)) + int(c.primary_processed() || fx.mitigation) + int(blend(c)) + int(masked(c)) + (c.morphing() ? 2 : 0);
         }
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
             if (cancel)
@@ -1033,6 +1045,40 @@ namespace acmxvk::timeline {
                 QFile::remove(work.filePath(video));
                 video = mixed;
             }
+            if (masked(c)) {
+                // Restore the original outside the effect. Keep the warning card
+                // and match its fade on both sides of the mask.
+                auto restore = c.mask;
+                restore.inverted = !restore.inverted;
+                const auto matte = "mask" + id + ".yuv";
+                const auto result = "masked" + id + ".mkv";
+                if (!write(matte, restore.matte(project.size)))
+                    return label + " / Cannot write effect mask.";
+                const int intro = video_frames - c.frames();
+                const auto clock = QString("format=yuv420p,settb=1/%1,setpts=N").arg(fps);
+                QString filter;
+                if (intro) {
+                    const int fade = std::max(2, qRound(project.fps * 0.5));
+                    filter = QString("[0:v]%1,split[fx][warning];[warning]trim=end_frame=1[card];"
+                                     "[1:v]tpad=start=%2:start_mode=clone,%1[plain];"
+                                     "[plain][card]blend=all_expr='B+(A-B)*clip((T*%3-%2+1)/%4,0,1)':enable='lt(t,(%2+%4)/%3)'[original];")
+                                 .arg(clock).arg(intro).arg(fps).arg(fade);
+                } else {
+                    filter = QString("[0:v]%1[fx];[1:v]%1[original];").arg(clock);
+                }
+                filter += QString("[fx][original][2:v]maskedmerge=enable='gte(n,%1)'[out]").arg(intro);
+                auto args = ffmpeg_options;
+                args << "-i" << video << "-i" << input << RegionMask::input(matte, project.size, project.fps)
+                     << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << result;
+                error = run(tools.ffmpeg, args, "Masking effects  /  " + label);
+                if (error.isEmpty())
+                    error = check_video(result);
+                if (!error.isEmpty())
+                    return error;
+                QFile::remove(work.filePath(matte));
+                QFile::remove(work.filePath(video));
+                video = result;
+            }
             if (video != input)
                 QFile::remove(work.filePath(input));
             return {};
@@ -1148,7 +1194,13 @@ namespace acmxvk::timeline {
         };
         for (int k = 0; k < overlays.size(); k += batch_size) {
             const auto path = QString("layers%1.mkv").arg(k);
-            const auto args = ffmpeg_options + video_input + project.composite_arguments(overlays.mid(k, batch_size), warning_frames) + QStringList{path};
+            const auto batch = overlays.mid(k, batch_size);
+            for (int j = 0; j < batch.size(); ++j) {
+                const auto &mask = batch[j].mask;
+                if (mask.active() && !write(QString("overlay%1.yuv").arg(j + 1), mask.matte(project.size)))
+                    return "Cannot write video mask.";
+            }
+            const auto args = ffmpeg_options + video_input + project.composite_arguments(batch, warning_frames) + QStringList{path};
             const auto issue = run(tools.ffmpeg, args, QString("Compositing video tracks %1 / %2").arg(k / batch_size + 1).arg(batches));
             if (!issue.isEmpty())
                 return issue;

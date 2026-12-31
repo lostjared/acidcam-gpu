@@ -50,6 +50,8 @@ namespace acmxvk::timeline {
 
         QString effects(const Clip &clip) {
             QStringList names;
+            if (clip.mask.active())
+                names << "Mask";
             if (!clip.dnn.isEmpty())
                 names << clip.dnn.toUpper();
             if (clip.dream.enabled && !clip.dream.gpu_filter_first)
@@ -550,7 +552,11 @@ namespace acmxvk::timeline {
                         p.drawPixmap(x + 4, box.top() + 3, 74, 42, thumb);
                     p.setPen(Qt::white);
                     const auto text = box.adjusted(6 + inset, 3, -5, -3);
-                    const auto mode = track.visible ? QString("%1%  %2").arg(track.opacity).arg(track.blend) : QString("Hidden");
+                    auto mode = track.visible ? QString("%1%  %2").arg(track.opacity).arg(track.blend) : QString("Hidden");
+                    if (c.mask.active())
+                        mode += "  Mask";
+                    if (c.source_alpha)
+                        mode += "  Alpha";
                     if (text.width() > 0) {
                         p.drawText(text, Qt::AlignTop, p.fontMetrics().elidedText(basename(path), Qt::ElideRight, text.width()));
                         p.drawText(text, Qt::AlignBottom, p.fontMetrics().elidedText(mode, Qt::ElideRight, text.width()));
@@ -749,6 +755,7 @@ namespace acmxvk::timeline {
             QCheckBox *mute = new QCheckBox("Mute clip");
             QCheckBox *history = new QCheckBox("Texture history");
             QPushButton *keyframes = nullptr;
+            QPushButton *effect_mask = nullptr;
             QSpinBox *in = new QSpinBox;
             QSpinBox *out = new QSpinBox;
             QGroupBox *inspector = new QGroupBox("Clip");
@@ -920,7 +927,7 @@ namespace acmxvk::timeline {
                 stop_monitor();
                 Project edited = project;
                 bool preview = false;
-                if (!edit_video_tracks(this, edited, state.frame, selected, bin->currentRow(), preview))
+                if (!edit_video_tracks(this, edited, tools, state.frame, selected, bin->currentRow(), preview))
                     return;
                 if (edited.json(QDir::currentPath()) != project.json(QDir::currentPath())) {
                     snapshot();
@@ -1077,6 +1084,16 @@ namespace acmxvk::timeline {
             auto *flags = row(right);
             flags->addWidget(mute);
             flags->addWidget(history);
+            effect_mask = button(flags, "Mask...", [this] {
+                stop_monitor();
+                const int i = tracks->selected;
+                if (i < 0)
+                    return;
+                auto mask = project.clips.at(i).mask;
+                if (edit_mask(this, project, tools, state.frame, mask))
+                    alter([&](Clip &clip) { clip.mask = mask; });
+            });
+            effect_mask->setToolTip("Limit clip effects to a region. Use Preview effects to see the result.");
             keyframes = button(flags, "Keyframes...", [this] {
                 stop_monitor();
                 Keyframes edited;
@@ -1699,6 +1716,8 @@ namespace acmxvk::timeline {
                 const Clip &c = project.clips[i];
                 inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1));
                 const auto morph_keys = c.animation.curves.value("morph").size();
+                effect_mask->setText(c.mask.active() ? "Mask on..." : "Mask...");
+                effect_mask->setStyleSheet(c.mask.active() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 morph->setText(c.morphing() ? QString("Morph (%1 %2)...").arg(morph_keys).arg(morph_keys == 1 ? "key" : "keys") : "Shader morph...");
                 morph->setStyleSheet(c.morphing() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 const int minimum = 1 + c.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);

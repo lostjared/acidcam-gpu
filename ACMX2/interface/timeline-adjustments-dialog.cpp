@@ -71,6 +71,7 @@ namespace acmxvk::timeline {
         actions->addStretch();
         auto *history = new QCheckBox("Texture history");
         actions->addWidget(history);
+        auto *mask = button(actions, "Mask...");
         auto *keys = button(actions, "Keyframes...");
         auto *summary = new QLabel;
         summary->setTextFormat(Qt::PlainText);
@@ -122,6 +123,8 @@ namespace acmxvk::timeline {
             names << c.shaders;
             if (c.morphing())
                 names << "Morph to " + c.morph_shaders.join(" > ");
+            if (c.mask.active())
+                names << "Mask (" + c.mask.shape + ")";
             return names.isEmpty() ? QString("Choose an effect") : names.join("  >  ");
         };
         const auto update = [&] {
@@ -235,6 +238,11 @@ namespace acmxvk::timeline {
             }
             layers[current()].effects.copy_effects(loaded.clip);
             refresh(current());
+        });
+        QObject::connect(mask, &QPushButton::clicked, &dialog, [&] {
+            auto &c = layers[current()].effects;
+            if (edit_mask(&dialog, project, tools, qBound(c.in, frame, c.out - 1), c.mask))
+                update();
         });
         QObject::connect(keys, &QPushButton::clicked, &dialog, [&] {
             auto &c = layers[current()].effects;
