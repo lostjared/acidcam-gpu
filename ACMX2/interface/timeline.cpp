@@ -67,7 +67,7 @@ namespace acmxvk::timeline {
                 return "Invalid Deep Dream size, channel, octaves, jitter or smoothing.";
             if (d.gpu_filter_first && (clip.gpu.isEmpty() || !clip.dnn.isEmpty()))
                 return "Running filters before Deep Dream requires a GPU filter chain and no DNN.";
-            for (const auto &name : clip.shaders) {
+            for (const auto &name : clip.shaders + clip.morph_shaders) {
                 if (!name.endsWith(".spv", Qt::CaseInsensitive) || !QDir::isRelativePath(name) || QDir::fromNativeSeparators(name).split('/').contains(".."))
                     return "Invalid shader name: " + name;
             }
@@ -265,6 +265,8 @@ namespace acmxvk::timeline {
 
     QJsonObject Clip::effects_json(const QDir &base) const {
         QJsonObject fx{{"shaders", QJsonArray::fromStringList(shaders)}, {"dnn", dnn}, {"model", model.isEmpty() ? QString() : base.relativeFilePath(model)}, {"gpu", gpu}, {"history", history}};
+        if (!morph_shaders.isEmpty())
+            fx["morph_shaders"] = QJsonArray::fromStringList(morph_shaders);
         if (dream.enabled || !dream.model_file.isEmpty())
             fx["dream"] = dream_json(dream, base);
         if (!animation.curves.isEmpty())
@@ -278,6 +280,13 @@ namespace acmxvk::timeline {
         Clip parsed;
         for (const auto &name : fx["shaders"].toArray())
             parsed.shaders.append(name.toString());
+        if (fx.contains("morph_shaders")) {
+            const auto target = fx["morph_shaders"].toArray();
+            if (target.isEmpty())
+                return "Invalid morph shader chain.";
+            for (const auto &name : target)
+                parsed.morph_shaders.append(name.toString());
+        }
         parsed.dnn = fx["dnn"].toString();
         parsed.model = file_path(base, fx["model"].toString());
         parsed.gpu = fx["gpu"].toString();
@@ -296,6 +305,7 @@ namespace acmxvk::timeline {
 
     void Clip::copy_effects(const Clip &other, bool replace_keys) {
         shaders = other.shaders;
+        morph_shaders = other.morph_shaders;
         dnn = other.dnn;
         model = other.model;
         gpu = other.gpu;
@@ -328,7 +338,8 @@ namespace acmxvk::timeline {
         Keyframes checked;
         if (!checked.read(fx["keyframes"].toObject(), clip.frames()))
             return "Invalid keyframe time, value or parameter.";
-        const QJsonObject data{{"format", "acmxvk-timeline-effects"}, {"version", 1}, {"frames", clip.frames()},
+        const int version = !clip.morph_shaders.isEmpty() || clip.animation.curves.contains("morph") ? 2 : 1;
+        const QJsonObject data{{"format", "acmxvk-timeline-effects"}, {"version", version}, {"frames", clip.frames()},
                                {"effects", fx}, {"processing", processing.json()}};
         const auto bytes = QJsonDocument(data).toJson(QJsonDocument::Compact);
         if (bytes.size() > max_preset_bytes)
@@ -349,8 +360,9 @@ namespace acmxvk::timeline {
         const auto data = QJsonDocument::fromJson(bytes).object();
         EffectPreset parsed;
         parsed.clip.out = data["frames"].toInt();
-        if (data["format"] != "acmxvk-timeline-effects" || data["version"].toInt() != 1 || parsed.clip.out < 1 || parsed.clip.out > max_preset_frames)
-            return "Expected an ACMXVK timeline effect preset (version 1).";
+        const int version = data["version"].toInt();
+        if (data["format"] != "acmxvk-timeline-effects" || version < 1 || version > 2 || parsed.clip.out < 1 || parsed.clip.out > max_preset_frames)
+            return "Expected an ACMXVK timeline effect preset (version 1 or 2).";
         const auto fx = data["effects"].toObject();
         if (!fx["dnn"].isString() || !fx["model"].isString() || !fx["gpu"].isString() || !fx["history"].isBool() || (!fx["dnn"].toString().isEmpty() && fx["model"].toString().trimmed().isEmpty()))
             return "Invalid or incomplete clip effects.";
@@ -398,9 +410,11 @@ namespace acmxvk::timeline {
                 version = std::max(6, version);
             const auto &t = c.transition;
             if (t.frames) {
-                version = 7;
+                version = std::max(7, version);
                 edit["transition"] = QJsonObject{{"type", t.type}, {"frames", t.frames}, {"vulkan", t.vulkan}};
             }
+            if (!c.morph_shaders.isEmpty() || c.animation.curves.contains("morph"))
+                version = 8;
             edits.append(edit);
         }
         const auto &r = reactivity;
@@ -429,8 +443,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 7 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 7).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 8 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 8).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -606,16 +620,17 @@ namespace acmxvk::timeline {
                     return "use ACMXVK built with WITH_DEEP_DREAM=ON or disable Deep Dream.";
                 if (clip.dream.enabled && !QFileInfo(clip.dream.model_file).isFile())
                     return "Deep Dream model unavailable: " + clip.dream.model_file;
-                if (!clip.shaders.isEmpty() && available.isEmpty()) {
+                if (clip.has_shaders() && available.isEmpty()) {
                     QString error;
                     if (!acmx2::load_shader_manifest(library, available, error))
                         return error;
                 }
-                for (const auto &name : clip.shaders) {
+                const auto passes = clip.morphing() ? clip.shaders + clip.morph_shaders : clip.shaders;
+                for (const auto &name : passes) {
                     if (!available.contains(name) || !QFileInfo(QDir(library).filePath(name)).isFile())
                         return "missing compiled shader " + name;
                 }
-                if (!clip.shaders.isEmpty()) {
+                if (clip.has_shaders()) {
                     const auto &curves = clip.animation.curves;
                     for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
                         if (!it.key().startsWith("uniform."))
@@ -675,7 +690,7 @@ namespace acmxvk::timeline {
             if (clip.source < 0 || clip.source >= project.media.size() || !QFileInfo(project.media[clip.source].path).isFile())
                 return label + "source video unavailable.";
             any_audio |= settings.audio != "none" && project.source_gain && !clip.mute && (reaction.replace_audio() || project.media[clip.source].audio);
-            any_shaders |= !clip.shaders.isEmpty();
+            any_shaders |= clip.has_shaders();
             const auto error = assets.check(clip, project.library, tools);
             if (!error.isEmpty())
                 return label + error;
@@ -687,7 +702,7 @@ namespace acmxvk::timeline {
             return scratch.errorString();
         const QDir work(scratch.path());
         const int warning_frames = settings.warning ? 4 * project.fps : 0;
-        const auto needs_engine = [&](int i) { return project.clips[i].processed() || fx.mitigation || (i == 0 && settings.warning); };
+        const auto needs_engine = [&](int i) { return project.clips[i].primary_processed() || fx.mitigation || (i == 0 && settings.warning); };
         const auto blend = [&](int i) { return project.clips[i].processed() && project.clips[i].animation.curves.contains("strength"); };
         const auto write = [&](const QString &name, const QByteArray &bytes) {
             QFile file(work.filePath(name));
@@ -698,6 +713,8 @@ namespace acmxvk::timeline {
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &c = project.clips[i];
             total += int(needs_engine(i)) + int(blend(i)) + int(mix && any_audio && c.span());
+            if (c.morphing())
+                total += 2; // Render B and mix the two processed chains.
             total += int(c.span() && (c.transition.frames || (i && project.clips[i - 1].transition.frames)));
         }
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
@@ -809,7 +826,7 @@ namespace acmxvk::timeline {
             const int seek = std::max(0, c.in / project.fps - 1);
             const int skip = c.in - seek * project.fps;
             prepare << "-ss" << QString::number(seek) << "-i" << m.path;
-            const bool react = !c.shaders.isEmpty() && (need_track || (reaction.source == "video" && m.audio));
+            const bool react = c.has_shaders() && (need_track || (reaction.source == "video" && m.audio));
             const bool silent = c.mute || (!m.audio && !reaction.replace_audio());
             const bool use_track = (react && need_track) || (!mix && any_audio && !silent && reaction.replace_audio());
             if (use_track)
@@ -840,28 +857,37 @@ namespace acmxvk::timeline {
             QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
             if (!error.isEmpty())
                 return error;
-            const bool use_engine = needs_engine(i);
-            if (use_engine) {
+            const auto check_video = [&](const QString &path) -> QString {
+                const auto check = acmx2::media::probe(work.filePath(path), false);
+                const double duration = check.json["format"].toObject()["duration"].toString().toDouble();
+                if (!check || qRound64(duration * project.fps) != video_frames)
+                    return label + " / Unexpected frame duration in " + path + ". " + check.error;
+                return {};
+            };
+            const auto process = [&](const Clip &branch, const QString &path, const QString &stage) -> QString {
                 // --use-source-fps is a real-time playback clock that can discard late DNN frames.
-                QStringList args{"--headless", "--constant-frame-rate", "--no-drop", "--mute-output", "--fps", fps, "--disable-counter", "-i", input, "-o", output, "--encode-codec", "ffv1"};
-                args += effect_arguments(c, project.library, tools.assets, fx);
-                if (react)
+                QStringList args{"--headless", "--constant-frame-rate", "--no-drop", "--mute-output", "--fps", fps, "--disable-counter", "-i", input, "-o", path, "--encode-codec", "ffv1"};
+                args += effect_arguments(branch, project.library, tools.assets, fx);
+                const bool reactive = react && !branch.shaders.isEmpty();
+                if (reactive)
                     args += reaction.arguments();
                 if (!c.animation.curves.isEmpty()) {
                     auto curves = c.animation.json();
-                    curves.remove("strength"); // Mixed against the unprocessed cut below.
+                    // These two curves are applied after both shader chains.
+                    curves.remove("strength");
+                    curves.remove("morph");
                     if (!c.dream.enabled)
                         curves.remove("dream_strength");
-                    if (!react)
+                    if (!reactive)
                         curves.remove("sensitivity");
-                    if (c.shaders.isEmpty()) {
+                    if (branch.shaders.isEmpty()) {
                         curves.remove("speed");
                         for (const auto &key : curves.keys())
                             if (key.startsWith("uniform."))
                                 curves.remove(key);
                     }
-                    if (!curves.isEmpty() || (!c.shaders.isEmpty() && c.initial_time != 0)) {
-                        const auto file = "keys" + id + ".json";
+                    if (!curves.isEmpty() || (!branch.shaders.isEmpty() && c.initial_time != 0)) {
+                        const auto file = path + ".keys.json";
                         const QJsonObject data{{"curves", curves}, {"initial_time", c.initial_time}};
                         if (!write(file, QJsonDocument(data).toJson(QJsonDocument::Compact)))
                             return label + " / Cannot write keyframes.";
@@ -870,34 +896,28 @@ namespace acmxvk::timeline {
                 }
                 if (i == 0 && settings.warning)
                     args << "--photosensitivity-warning";
-                error = run(tools.acmxvk, args, "Processing  /  " + label);
-                if (!error.isEmpty())
-                    return error;
-                if (!blend(i))
-                    QFile::remove(work.filePath(input));
-            }
-            QString video = use_engine ? output : input;
-            const auto check = acmx2::media::probe(work.filePath(video), false);
-            const double actual = check.json["format"].toObject()["duration"].toString().toDouble();
-            if (!check || qRound64(actual * project.fps) != video_frames)
-                return label + " / Unexpected frame duration in " + video + ". " + check.error;
-            if (blend(i)) {
+                const auto issue = run(tools.acmxvk, args, stage + "  /  " + label);
+                return issue.isEmpty() ? check_video(path) : issue;
+            };
+            const auto merge = [&](const QString &key, const QString &base, const QString &target, const QString &result) -> QString {
+                // The strength mix has an unprocessed input without a warning
+                // intro. Both morph inputs already include the same intro.
+                const bool strength = key == "strength";
                 // Six bytes describe a constant 2x2 YUV420 mask per frame. Scale
                 // it in FFmpeg so even long curves need no command-line expressions.
-                const auto &curve = c.animation.curves.constFind("strength").value();
+                const auto &curve = c.animation.curves.constFind(key).value();
                 const int intro = video_frames - c.frames();
-                const int fade = intro ? std::max(2, qRound(project.fps * 0.5)) : 0;
+                const int fade = strength && intro ? std::max(2, qRound(project.fps * 0.5)) : 0;
                 QByteArray mask(video_frames * 6, char(255));
                 for (int n = fade; n < c.frames(); ++n) {
                     if (cancel)
                         return "Cancelled";
                     std::fill_n(mask.data() + (n + intro) * 6, 6, char(qRound(255 * sample(curve, n))));
                 }
-                const QString matte = "strength" + id + ".yuv";
+                const QString matte = key + id + ".yuv";
                 if (!write(matte, mask))
-                    return label + " / Cannot write effect strength mask.";
-                video = "blend" + id + ".mkv";
-                const QString pad = intro ? QString("tpad=start=%1:start_mode=clone,").arg(intro) : QString();
+                    return label + " / Cannot write blend mask.";
+                const QString pad = strength && intro ? QString("tpad=start=%1:start_mode=clone,").arg(intro) : QString();
                 // Match integer frame timestamps on all inputs. Matroska's
                 // millisecond time base otherwise selects the preceding mask.
                 const QString filter = QString("[0:v]%1format=yuv420p,settb=1/%2,setpts=N[base];"
@@ -905,14 +925,45 @@ namespace acmxvk::timeline {
                                                "[2:v]scale=%3:%4:flags=neighbor,format=yuv420p,settb=1/%2,setpts=N[mask];"
                                                "[base][fx][mask]maskedmerge[out]").arg(pad, fps).arg(project.size.width()).arg(project.size.height());
                 auto args = ffmpeg_options;
-                args << "-i" << input << "-i" << output << "-f" << "rawvideo" << "-pix_fmt" << "yuv420p" << "-s" << "2x2" << "-framerate" << fps << "-i" << matte
-                     << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << video;
-                error = run(tools.ffmpeg, args, "Blending effect strength  /  " + label);
+                args << "-i" << base << "-i" << target << "-f" << "rawvideo" << "-pix_fmt" << "yuv420p" << "-s" << "2x2" << "-framerate" << fps << "-i" << matte
+                     << "-filter_complex" << filter << "-map" << "[out]" << "-frames:v" << QString::number(video_frames) << "-c:v" << "ffv1" << result;
+                const auto stage = strength ? "Blending effect strength  /  " : "Morphing shader chains  /  ";
+                const auto issue = run(tools.ffmpeg, args, stage + label);
+                return issue.isEmpty() ? check_video(result) : issue;
+            };
+
+            // Run independent histories from the same cut, with one soundtrack.
+            // An empty A without other effects uses the original frames directly.
+            QString video = needs_engine(i) ? output : input;
+            error = video == input ? check_video(input) : process(c, output, c.morphing() ? "Processing chain A" : "Processing");
+            if (!error.isEmpty())
+                return error;
+            if (c.morphing()) {
+                Clip branch = c;
+                branch.shaders = c.morph_shaders;
+                const auto second = "chainB" + id + ".mkv";
+                error = process(branch, second, "Processing chain B");
                 if (!error.isEmpty())
                     return error;
-                QFile::remove(work.filePath(input));
-                QFile::remove(work.filePath(output));
+                const auto mixed = "morph" + id + ".mkv";
+                error = merge("morph", video, second, mixed);
+                if (!error.isEmpty())
+                    return error;
+                if (video != input)
+                    QFile::remove(work.filePath(video));
+                QFile::remove(work.filePath(second));
+                video = mixed;
             }
+            if (blend(i)) {
+                const auto mixed = "blend" + id + ".mkv";
+                error = merge("strength", input, video, mixed);
+                if (!error.isEmpty())
+                    return error;
+                QFile::remove(work.filePath(video));
+                video = mixed;
+            }
+            if (video != input)
+                QFile::remove(work.filePath(input));
             // Keep the processed tail for the next boundary. A preview that
             // starts inside a transition has no standalone first segment.
             const int length = video_frames - c.transition.frames;

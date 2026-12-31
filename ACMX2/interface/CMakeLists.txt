@@ -179,6 +179,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline.cpp
     timeline-transitions.cpp
     timeline-transition-dialog.cpp
+    timeline-morph-dialog.cpp
     timeline-audio.cpp
     timeline-audio-dialog.cpp
     timeline-beats.cpp

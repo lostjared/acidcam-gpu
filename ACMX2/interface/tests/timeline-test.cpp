@@ -121,7 +121,7 @@ static bool test_automation() {
     second.dream.strength = 0.8;
     QString error;
     const auto params = keyframe_parameters(p, first, error);
-    if (params.size() != 5 || params.last().name != "uniform.amount" || !error.isEmpty())
+    if (params.size() != 6 || params[4].name != "morph" || params.last().name != "uniform.amount" || !error.isEmpty())
         return false;
     const auto uniform = lane_range(params.last(), p, false);
     if (uniform.value(-1) != -8 || uniform.value(2) != 4 || uniform.value(0.5) != -2 || uniform.fraction(1) != 0.75)
@@ -195,6 +195,78 @@ static bool write_video(const QString &path) {
     }
     source.close();
     return true;
+}
+
+static bool test_shader_morph() {
+    QTemporaryDir temp;
+    const auto source = temp.filePath("video.y4m");
+    if (!write_video(source))
+        return false;
+    Project p;
+    p.library = temp.path();
+    p.media.append(Media{source, 0.2, false, QSize(16, 16)});
+    Clip c{0, 0, 6};
+    c.morph_shaders << "b.frag.spv" << "c.comp.spv";
+    if (c.morphing() || c.processed())
+        return false;
+    c.animation.curves["morph"] = {{0, 0}, {4, 1}};
+    if (!c.morphing() || !c.has_shaders() || !c.processed() || c.primary_processed())
+        return false;
+    c.shaders << "a.frag.spv";
+    c.animation.curves["strength"] = {{1, 0.5}};
+    p.clips = {c, Clip{0, 0, 6}, Clip{0, 0, 6}};
+    p.clips[1].transition = {"fade", 2};
+    const auto saved = p.json(temp.path());
+    QFile file(temp.filePath("morph.acmxtimeline"));
+    if (saved["version"].toInt() != 8 || !file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(saved).toJson());
+    file.close();
+    Project copy;
+    if (!load(file.fileName(), copy).isEmpty() || copy.json(temp.path()) != saved || copy.frames() != 16)
+        return false;
+    const auto part = p.range(1, 3);
+    if (part.clips.first().animation.curves.value("morph") != Curve{{0, 0.25}, {2, 0.75}})
+        return false;
+    if (!copy.split(3) || copy.clips[0].animation.curves.value("morph").last() != 0.5 || copy.clips[1].animation.curves.value("morph").first() != 0.75 ||
+        copy.clips[1].morph_shaders != c.morph_shaders || !copy.change_fps(60) || copy.clips[0].animation.curves.value("morph").lastKey() != 4)
+        return false;
+    EffectPreset preset{c, {}}, loaded;
+    const auto path = temp.filePath("morph.acmxfx");
+    if (!preset.save(path).isEmpty() || !loaded.load(path).isEmpty() || !loaded.apply(copy, 3, true, false))
+        return false;
+    const auto &target = copy.clips.last();
+    if (target.shaders != c.shaders || target.morph_shaders != c.morph_shaders || target.animation.curves.value("morph") != Curve{{0, 0}, {9, 1}})
+        return false;
+    auto invalid = c.effects_json(QDir(temp.path()));
+    invalid["morph_shaders"] = QJsonArray{"../bad.frag.spv"};
+    if (c.read_effects(invalid, QDir(temp.path())).isEmpty())
+        return false;
+    preset.clip.animation.curves["morph"][2] = 1.1;
+    if (preset.save(path).isEmpty())
+        return false;
+    QFile manifest(temp.filePath("library.json"));
+    if (!manifest.open(QIODevice::WriteOnly))
+        return false;
+    manifest.write(R"({"shaders":["a.frag.spv","b.frag.spv","c.comp.spv"]})");
+    manifest.close();
+    for (const auto &name : c.shaders + c.morph_shaders) {
+        QFile pass(temp.filePath(name));
+        if (!pass.open(QIODevice::WriteOnly))
+            return false;
+    }
+    PreviewCache cache;
+    cache.begin(preview_job(p, 1), {});
+    if (!cache.active.matches(p, {}) || !check_effect_assets(c, p.library, {}).isEmpty())
+        return false;
+    p.clips[0].animation.curves["morph"][4] = 0.7;
+    if (cache.active.matches(p, {}))
+        return false;
+    p.clips[0] = c;
+    if (!QFile::remove(temp.filePath("b.frag.spv")) || cache.active.matches(p, {}) || !check_effect_assets(c, p.library, {}).contains("b.frag.spv"))
+        return false;
+    c.animation.curves.remove("morph");
+    return !c.morphing() && check_effect_assets(c, p.library, {}).isEmpty();
 }
 
 static bool test_transitions() {
@@ -563,6 +635,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_shader_morph())
+        return 44;
     if (!test_transitions())
         return 43;
     if (!test_effect_presets())
@@ -749,6 +823,12 @@ int main(int argc, char **argv) {
         edit.clips[1].model = paths[7];
     }
     edit.clips.append(Clip{1, 0, 15});
+    if (edit.output.container == "mov") {
+        // Both branches must retain the same warning intro and clip clock.
+        edit.clips[0].shaders << "midi_slider.frag.spv";
+        edit.clips[0].morph_shaders << "compute_test.comp.spv";
+        edit.clips[0].animation.curves["morph"] = {{0, 0}, {14, 1}};
+    }
     if (edit.output.container == "mkv" || edit.output.container == "webm") {
         edit.clips[1].shaders = QStringList{"audio_reactive.frag.spv"};
         edit.clips[2].shaders = QStringList{"audio_spectrum.frag.spv"};
@@ -790,5 +870,7 @@ int main(int argc, char **argv) {
         return 32;
     if (edit.output.container == "mkv" && (!console.contains("timeline keyframes enabled") || !console.contains("maskedmerge")))
         return 40;
+    if (edit.output.container == "mov" && (!console.contains("Processing chain B") || !console.contains("maskedmerge")))
+        return 45;
     return 0;
 }

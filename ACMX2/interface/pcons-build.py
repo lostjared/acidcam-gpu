@@ -134,6 +134,7 @@ app = project.QtProgram(
         "timeline.cpp",
         "timeline-transitions.cpp",
         "timeline-transition-dialog.cpp",
+        "timeline-morph-dialog.cpp",
         "timeline-audio.cpp",
         "timeline-audio-dialog.cpp",
         "timeline-beats.cpp",

@@ -3,8 +3,12 @@
 #include "timeline.hpp"
 
 class QWidget;
+class QLineEdit;
+class QListView;
 
 namespace acmxvk::timeline {
+    QLineEdit *shader_search_box(QListView *results);
+    bool edit_shader_morph(QWidget *parent, Clip &clip, int index, const QStringList &shaders, bool &preview);
     bool edit_transition(QWidget *parent, const Project &project, int &index, Transition &result, bool &preview);
     bool edit_effect_presets(QWidget *parent, Project &project, int index, const Tools &tools);
     bool edit_keyframes(QWidget *parent, const Project &project, int index, int frame, Keyframes &result);

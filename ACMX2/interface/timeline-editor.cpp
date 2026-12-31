@@ -11,6 +11,40 @@
 #include <cmath>
 
 namespace acmxvk::timeline {
+    QLineEdit *shader_search_box(QListView *results) {
+        class Search : public QLineEdit {
+            QListView *results;
+
+          public:
+            explicit Search(QListView *view) : results(view) {
+                setClearButtonEnabled(true);
+                setToolTip("Use Up and Down to select a match, Enter to add it, and Esc to clear the search.");
+            }
+
+          protected:
+            void keyPressEvent(QKeyEvent *event) override {
+                const int key = event->key();
+                if (key == Qt::Key_Escape && !text().isEmpty()) {
+                    clear();
+                    return;
+                }
+                if (key == Qt::Key_Up || key == Qt::Key_Down) {
+                    auto *model = results->model();
+                    if (model && model->rowCount()) {
+                        const int row = results->currentIndex().row() + (key == Qt::Key_Up ? -1 : 1);
+                        results->setCurrentIndex(model->index(qBound(0, row, model->rowCount() - 1), 0));
+                    }
+                    return;
+                }
+                QLineEdit::keyPressEvent(event);
+                // Keep Enter from also activating the dialog's default button.
+                if (key == Qt::Key_Return || key == Qt::Key_Enter)
+                    event->accept();
+            }
+        };
+        return new Search(results);
+    }
+
     namespace {
         QString basename(const QString &path) { return QFileInfo(path).fileName(); }
 
@@ -26,6 +60,12 @@ namespace acmxvk::timeline {
                 names << "Dream " + clip.dream.layer;
             for (const auto &shader : clip.shaders)
                 names << QFileInfo(shader).completeBaseName();
+            if (clip.morphing()) {
+                QStringList target;
+                for (const auto &shader : clip.morph_shaders)
+                    target << QFileInfo(shader).completeBaseName();
+                return "Morph   " + (names.isEmpty() ? "Original" : names.join(" > ")) + "   /   " + target.join(" > ");
+            }
             return names.isEmpty() ? "Original" : names.join("  >  ");
         }
 
@@ -301,11 +341,11 @@ namespace acmxvk::timeline {
                     QString sound = muted ? "Muted" : r.replace_audio() ? basename(r.file) : m.audio ? "Source audio" : "Silent";
                     if (audible && project.source_gain != 100)
                         sound = QString::number(project.source_gain) + "%  " + sound;
-                    if (!c.shaders.isEmpty() && r.external())
+                    if (c.has_shaders() && r.external())
                         sound += r.replace_audio() && audible ? "  /  Reactive" : "  /  FX: " + basename(r.file);
-                    else if (!c.shaders.isEmpty() && r.source == "video" && m.audio)
+                    else if (c.has_shaders() && r.source == "video" && m.audio)
                         sound += "  /  FX: source";
-                    else if (!c.shaders.isEmpty() && r.lane())
+                    else if (c.has_shaders() && r.lane())
                         sound += "  /  FX: " + r.source.toUpper();
                     if (audible && (!entry || entry->failed))
                         sound += "  /  Waveform unavailable";
@@ -523,11 +563,12 @@ namespace acmxvk::timeline {
             QListWidget *bin = new QListWidget;
             QListWidget *chain = new QListWidget;
             QStringList shaders;
-            QLineEdit *shader_search = new QLineEdit;
             QListView *shader_results = new QListView;
+            QLineEdit *shader_search = shader_search_box(shader_results);
             QStringListModel *matches = new QStringListModel(this);
             QLabel *match_count = new QLabel;
             QPushButton *add_pass = nullptr;
+            QPushButton *morph = nullptr;
             QComboBox *dnn = new QComboBox;
             QComboBox *fps = new QComboBox;
             QComboBox *size = new QComboBox;
@@ -813,9 +854,6 @@ namespace acmxvk::timeline {
             stack->setSpacing(4);
             auto *search = row(stack);
             shader_search->setPlaceholderText("Type to search shaders...");
-            shader_search->setClearButtonEnabled(true);
-            shader_search->setToolTip("Use Up and Down to select a match, Enter to add it, and Esc to clear the search.");
-            shader_search->installEventFilter(this);
             search->addWidget(shader_search, 1);
             search->addWidget(match_count);
             shader_results->setModel(matches);
@@ -865,7 +903,27 @@ namespace acmxvk::timeline {
                 if (index >= 0)
                     alter([&](Clip &c) { c.shaders.removeAt(index); });
             });
-            button(stack, "Choose shader library...", [this] {
+            auto *library_actions = row(stack);
+            morph = button(library_actions, "Shader morph...", [this] {
+                stop_monitor();
+                const int i = tracks->selected;
+                if (i < 0)
+                    return;
+                Clip edited = project.clips[i];
+                bool preview = false;
+                if (!edit_shader_morph(this, edited, i, shaders, preview))
+                    return;
+                const auto &current = project.clips.at(i);
+                if (edited.morph_shaders != current.morph_shaders || edited.animation.curves != current.animation.curves)
+                    alter([&](Clip &clip) { clip = edited; });
+                if (preview) {
+                    const auto curve = edited.animation.curves.value("morph");
+                    select(project.start(i) + (curve.isEmpty() ? 0 : curve.firstKey()));
+                    request_preview(PreviewMode::FromPlayhead);
+                }
+            });
+            morph->setToolTip("Blend this chain with a second shader chain on the same clip.");
+            button(library_actions, "Choose shader library...", [this] {
                 QString path = QFileDialog::getExistingDirectory(this, "Select compiled ACMXVK library", project.library);
                 if (path.isEmpty())
                     return;
@@ -1358,6 +1416,9 @@ namespace acmxvk::timeline {
             if (i >= 0) {
                 const Clip &c = project.clips[i];
                 inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1));
+                const auto morph_keys = c.animation.curves.value("morph").size();
+                morph->setText(c.morphing() ? QString("Morph (%1 %2)...").arg(morph_keys).arg(morph_keys == 1 ? "key" : "keys") : "Shader morph...");
+                morph->setStyleSheet(c.morphing() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 const int minimum = 1 + c.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
                 in->setRange(0, c.out - minimum);
                 out->setRange(c.in + minimum, project.source_frames(c.source));
@@ -1875,18 +1936,6 @@ namespace acmxvk::timeline {
         }
 
         bool Editor::eventFilter(QObject *watched, QEvent *event) {
-            if (watched == shader_search && event->type() == QEvent::KeyPress) {
-                const int key = static_cast<QKeyEvent *>(event)->key();
-                if (key == Qt::Key_Escape && !shader_search->text().isEmpty()) {
-                    shader_search->clear();
-                    return true;
-                }
-                if ((key == Qt::Key_Up || key == Qt::Key_Down) && matches->rowCount()) {
-                    const int row = shader_results->currentIndex().row() + (key == Qt::Key_Up ? -1 : 1);
-                    shader_results->setCurrentIndex(matches->index(qBound(0, row, matches->rowCount() - 1)));
-                    return true;
-                }
-            }
             if (watched == scroll->viewport() && event->type() == QEvent::Resize)
                 tracks->fit(scroll->viewport()->width(), zoom->value());
             return QDialog::eventFilter(watched, event);

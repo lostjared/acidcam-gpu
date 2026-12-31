@@ -14,6 +14,11 @@ namespace acmxvk::timeline {
             lines << "Shader chain  /  " + (c.shaders.isEmpty() ? QString("Off") : quantity(c.shaders.size(), "shader"));
             for (int i = 0; i < c.shaders.size(); ++i)
                 lines << QString("  %1.  %2").arg(i + 1).arg(c.shaders[i]);
+            if (!c.morph_shaders.isEmpty()) {
+                lines << (c.morphing() ? "Shader morph  /  Chain B" : "Chain B  /  No morph keys");
+                for (int i = 0; i < c.morph_shaders.size(); ++i)
+                    lines << QString("  %1.  %2").arg(i + 1).arg(c.morph_shaders[i]);
+            }
             lines << "" << "DNN  /  " + (c.dnn.isEmpty() ? "Off" : c.dnn.toUpper() + "   " + QDir::toNativeSeparators(c.model));
             lines << "GPU filters  /  " + (c.gpu.isEmpty() ? "Off" : c.gpu);
             const auto &d = c.dream;
@@ -108,6 +113,8 @@ namespace acmxvk::timeline {
             issue = check_effect_assets(target, project.library, tools);
             notice->setStyleSheet(issue.isEmpty() ? "color:#aebfd4;" : "color:#ffc070;");
             notice->setText(issue.isEmpty() ? "Presets reference the current shader library and external model files. Media, trims, audio and export settings stay unchanged." : "Render warning  /  " + issue);
+            if (issue.isEmpty() && !target.morph_shaders.isEmpty() && !target.morphing())
+                notice->setText("Chain B will be saved on this clip. Add Shader morph keys to blend it with chain A.");
         };
         const auto inspect = [&] {
             auto *item = list->currentItem();

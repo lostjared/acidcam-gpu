@@ -48,11 +48,15 @@ namespace acmxvk::timeline {
             include(job.reactivity.file);
         const QDir library(job.library);
         for (const auto &clip : job.clips) {
-            if (!clip.shaders.isEmpty()) {
+            if (clip.has_shaders()) {
                 include(acmx2::shader_manifest_path(job.library));
                 for (const auto &shader : clip.shaders)
                     include(library.filePath(shader));
-            } else if (clip.processed() || job.processing.mitigation) {
+                if (clip.morphing())
+                    for (const auto &shader : clip.morph_shaders)
+                        include(library.filePath(shader));
+            }
+            if (clip.shaders.isEmpty() && (clip.primary_processed() || job.processing.mitigation)) {
                 include(QDir(tools.assets).filePath("shaders/passthrough.frag.spv"));
             }
             if (clip.dream.enabled) {

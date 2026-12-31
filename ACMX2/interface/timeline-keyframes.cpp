@@ -12,7 +12,8 @@ namespace acmxvk::timeline {
             {"strength", "Effect strength", 0, 1, 0.05, 1, "0 shows the original frame. 1 shows the complete effect chain."},
             {"speed", "Shader speed", -100, 100, 0.1, project.processing.speed, "1 runs at normal speed. 0 pauses shader time. Negative values reverse it."},
             {"sensitivity", "Audio sensitivity", 0.1, 5, 0.1, project.reactivity.sensitivity, project.reactivity.source == "off" ? "Enable audio reactivity in Timeline Properties to use this curve." : "Scales the audio response of reactive shaders."},
-            {"dream_strength", "Deep Dream strength", 0.0001, 10, 0.01, clip.dream.strength, clip.dream.enabled ? "Controls the gradient ascent step for each frame." : "Enable Deep Dream on this clip to use this curve."}};
+            {"dream_strength", "Deep Dream strength", 0.0001, 10, 0.01, clip.dream.strength, clip.dream.enabled ? "Controls the gradient ascent step for each frame." : "Enable Deep Dream on this clip to use this curve."},
+            {"morph", "Shader morph", 0, 1, 0.05, 0, "0 shows chain A and 1 shows chain B. Choose B in Shader morph. Clearing this curve leaves only A active."}};
         QList<acmx2::CustomUniformDefinition> uniforms;
         if (acmx2::load_custom_uniforms(project.library, uniforms, error)) {
             for (const auto &u : uniforms)
@@ -119,7 +120,7 @@ namespace acmxvk::timeline {
                 // The selected library supplies exact bounds at render time.
                 low = -std::numeric_limits<float>::max();
                 high = std::numeric_limits<float>::max();
-            } else if (name != "strength") {
+            } else if (name != "strength" && name != "morph") {
                 return false;
             }
             auto &curve = result.curves[name];

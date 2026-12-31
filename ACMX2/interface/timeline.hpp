@@ -62,9 +62,13 @@ namespace acmxvk::timeline {
         Keyframes animation;
         double initial_time = 0; // Shader clock at the start of a preview cut.
         Transition transition;
+        QStringList morph_shaders;
         int frames() const { return out - in; }
         int span() const { return frames() - transition.frames; } // Until the next clip starts.
-        bool processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
+        bool morphing() const { return !morph_shaders.isEmpty() && animation.curves.contains("morph"); }
+        bool has_shaders() const { return !shaders.isEmpty() || morphing(); }
+        bool primary_processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
+        bool processed() const { return primary_processed() || morphing(); }
         QJsonObject effects_json(const QDir &base) const;
         QString read_effects(const QJsonObject &object, const QDir &base);
         void copy_effects(const Clip &source_clip, bool replace_keys = true);
