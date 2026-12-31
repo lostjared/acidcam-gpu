@@ -514,6 +514,7 @@ namespace acmxvk::timeline {
             QPushButton *undo = nullptr;
             QPushButton *redo = nullptr;
             QPushButton *paste_fx = nullptr;
+            QPushButton *presets = nullptr;
             QPushButton *beats = nullptr;
             QPushButton *previous_marker = nullptr;
             QPushButton *next_marker = nullptr;
@@ -928,18 +929,19 @@ namespace acmxvk::timeline {
                     status->setText("Copied effects from clip " + QString::number(tracks->selected + 1));
                 }
             });
-            paste_fx = button(edit, "Paste FX", [this] {
-                alter([&](Clip &c) {
-                    c.shaders = copied.shaders;
-                    c.dnn = copied.dnn;
-                    c.model = copied.model;
-                    c.gpu = copied.gpu;
-                    c.dream = copied.dream;
-                    c.animation = copied.animation.retime(double(c.frames() - 1) / std::max(1, copied.frames() - 1), c.frames());
-                    c.history = copied.history;
-                });
-            });
+            paste_fx = button(edit, "Paste FX", [this] { alter([&](Clip &c) { c.copy_effects(copied); }); });
             paste_fx->setEnabled(false);
+            presets = button(edit, "FX presets...", [this] {
+                stop_monitor();
+                Project edited = project;
+                if (!edit_effect_presets(this, edited, tracks->selected, tools))
+                    return;
+                snapshot();
+                project = edited;
+                refresh();
+                status->setText(QString("Applied effect preset to clip %1. Undo restores the previous settings.").arg(tracks->selected + 1));
+            });
+            presets->setToolTip("Save the selected clip's effects or apply a saved preset.");
             beats = button(edit, "Beats...", [this] {
                 stop_monitor();
                 Project edited = project;
@@ -1283,6 +1285,7 @@ namespace acmxvk::timeline {
             updating = true;
             const int i = tracks->selected;
             inspector->setEnabled(i >= 0);
+            presets->setEnabled(i >= 0);
             const int count = i >= 0 ? project.clips[i].animation.count() : 0;
             keyframes->setText(count ? QString("Keyframes (%1)...").arg(count) : "Keyframes...");
             chain->clear();

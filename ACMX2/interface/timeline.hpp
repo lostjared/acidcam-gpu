@@ -9,6 +9,8 @@
 #include <atomic>
 #include <functional>
 
+class QDir;
+
 namespace acmxvk::timeline {
 
     struct Media {
@@ -47,6 +49,9 @@ namespace acmxvk::timeline {
         double initial_time = 0; // Shader clock at the start of a preview cut.
         int frames() const { return out - in; }
         bool processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
+        QJsonObject effects_json(const QDir &base) const;
+        QString read_effects(const QJsonObject &object, const QDir &base);
+        void copy_effects(const Clip &source_clip, bool replace_keys = true);
     };
 
     struct Output {
@@ -84,6 +89,7 @@ namespace acmxvk::timeline {
         double strength = 0.45;
 
         QJsonObject json() const;
+        QString read(const QJsonObject &settings);
         QString validate() const;
         QString scale_filter(QSize size) const;
     };
@@ -177,6 +183,15 @@ namespace acmxvk::timeline {
         QString ffmpeg;
         bool dream_available = true;
     };
+
+    struct EffectPreset {
+        Clip clip;
+        Processing processing;
+        QString save(const QString &path) const;
+        QString load(const QString &path);
+        bool apply(Project &project, int index, bool replace_keys, bool apply_processing) const;
+    };
+    QString check_effect_assets(const Clip &clip, const QString &library, const Tools &tools);
 
     QString timecode(int frame, int fps);
     QString read_media(const QString &path, Media &result);

@@ -14,6 +14,95 @@
 
 using namespace acmxvk::timeline;
 
+static bool test_effect_presets() {
+    QTemporaryDir temp;
+    QDir dir(temp.path());
+    if (!temp.isValid() || !dir.mkdir("library"))
+        return false;
+    EffectPreset saved;
+    auto &clip = saved.clip;
+    clip.source = 2;
+    clip.in = 25;
+    clip.out = 36;
+    clip.shaders << "a.frag.spv" << "b.comp.spv" << "a.frag.spv";
+    clip.dnn = "onnx";
+    clip.model = dir.filePath("model config.yaml");
+    clip.gpu = "2,1";
+    clip.history = true;
+    clip.dream.enabled = true;
+    clip.dream.model_file = dir.filePath("net.pt");
+    clip.dream.iterations = 4;
+    clip.animation.curves["strength"] = {{0, 0.2}, {5, 0.5}, {10, 1}};
+    saved.processing.layers = 12;
+    saved.processing.speed = 2;
+    saved.processing.flip = true;
+    const QString path = dir.filePath("test.acmxfx");
+    if (!saved.save(path).isEmpty())
+        return false;
+    auto bad = saved;
+    bad.clip.animation.curves["strength"][clip.frames()] = 1;
+    if (bad.save(path).isEmpty())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    auto data = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    auto fx = data["effects"].toObject();
+    if (data.contains("media") || data.contains("output") || fx.contains("source") || fx.contains("in") || fx.contains("mute") || fx["model"] != "model config.yaml" || fx["dream"].toObject()["model"] != "net.pt")
+        return false;
+    EffectPreset loaded;
+    const QString imported = dir.filePath("library/copy.acmxfx");
+    if (!loaded.load(path).isEmpty() || !loaded.save(imported).isEmpty() || !loaded.load(imported).isEmpty())
+        return false;
+    if (loaded.clip.effects_json(dir) != clip.effects_json(dir) || loaded.processing.json() != saved.processing.json() || loaded.clip.frames() != 11)
+        return false;
+    if (check_effect_assets(loaded.clip, temp.path(), {}).isEmpty())
+        return false;
+    Project p;
+    p.media.append(Media{"keep.mkv", 10, true});
+    p.library = "keep library";
+    p.output.quality = 24;
+    p.reactivity.source = "video";
+    p.clips.append(Clip{0, 0, 15});
+    p.clips.append(Clip{0, 42, 63});
+    p.clips[1].mute = true;
+    p.clips[1].animation.curves["speed"] = {{0, -1}};
+    PreviewCache cache;
+    cache.begin(preview_job(p, 0), {});
+    if (!loaded.apply(p, 1, false, false) || p.processing.layers != 8 || !p.clips[1].animation.curves.contains("speed") || cache.active.matches(p, {}))
+        return false;
+    if (!loaded.apply(p, 1, true, true) || loaded.apply(p, 1, true, true) || loaded.apply(p, -1, true, true))
+        return false;
+    const auto &target = p.clips.at(1);
+    if (target.source != 0 || target.in != 42 || target.out != 63 || !target.mute || p.clips[0].processed() || p.library != "keep library" || p.reactivity.source != "video" || p.output.quality != 24)
+        return false;
+    if (target.animation.curves.value("strength") != Curve{{0, 0.2}, {10, 0.5}, {20, 1}} || target.shaders != clip.shaders || p.processing.json() != saved.processing.json())
+        return false;
+    Clip single{0, 4, 5};
+    single.copy_effects(clip);
+    if (single.animation.curves.value("strength") != Curve{{0, 0.2}})
+        return false;
+    const auto rejected = [&](const QJsonObject &object) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(QJsonDocument(object).toJson());
+        file.close();
+        return !loaded.load(path).isEmpty() && loaded.clip.effects_json(dir) == clip.effects_json(dir) && loaded.processing.json() == saved.processing.json();
+    };
+    auto invalid = data;
+    invalid["processing"] = QJsonObject{};
+    if (!rejected(invalid))
+        return false;
+    invalid = data;
+    invalid["frames"] = 10;
+    if (!rejected(invalid))
+        return false;
+    fx["shaders"] = QJsonArray{"../outside.frag.spv"};
+    data["effects"] = fx;
+    return rejected(data);
+}
+
 static bool test_automation() {
     QTemporaryDir temp;
     QFile manifest(temp.filePath("library.json"));
@@ -387,6 +476,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_effect_presets())
+        return 42;
     if (!test_automation())
         return 41;
     if (!test_keyframes())

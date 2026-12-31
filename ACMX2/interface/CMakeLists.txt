@@ -184,6 +184,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline-output.cpp
     timeline-properties.cpp
     timeline-editor.cpp
+    timeline-presets.cpp
     timeline-automation.cpp
     timeline-keyframes.cpp
     timeline-keyframes-dialog.cpp

@@ -74,7 +74,17 @@ namespace acmxvk::timeline {
         o.audio = out["audio"].toString();
         o.audio_kbps = out["audio_kbps"].toInt();
         o.warning = out["warning"].toBool();
-        const auto settings = object["processing"].toObject();
+        if (o.json() != out)
+            return "Invalid or incomplete timeline properties.";
+        if (const auto issue = o.validate(); !issue.isEmpty())
+            return issue;
+        if (const auto issue = processing.read(object["processing"].toObject()); !issue.isEmpty())
+            return issue;
+        output = o;
+        return {};
+    }
+
+    QString Processing::read(const QJsonObject &settings) {
         Processing p;
         p.history = settings["history"].toString();
         p.layers = settings["layers"].toInt();
@@ -88,13 +98,11 @@ namespace acmxvk::timeline {
         p.flip = settings["flip"].toBool();
         p.mitigation = settings["mitigation"].toBool();
         p.strength = settings["strength"].toDouble();
-        if (o.json() != out || p.json() != settings)
+        if (p.json() != settings)
             return "Invalid or incomplete timeline properties.";
-        for (const auto &error : {o.validate(), p.validate()})
-            if (!error.isEmpty())
-                return error;
-        output = o;
-        processing = p;
+        if (const auto error = p.validate(); !error.isEmpty())
+            return error;
+        *this = p;
         return {};
     }
 

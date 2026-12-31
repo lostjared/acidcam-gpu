@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <algorithm>
 #include <cmath>
@@ -247,6 +248,122 @@ namespace acmxvk::timeline {
         return {};
     }
 
+    QJsonObject Clip::effects_json(const QDir &base) const {
+        QJsonObject fx{{"shaders", QJsonArray::fromStringList(shaders)}, {"dnn", dnn}, {"model", model.isEmpty() ? QString() : base.relativeFilePath(model)}, {"gpu", gpu}, {"history", history}};
+        if (dream.enabled || !dream.model_file.isEmpty())
+            fx["dream"] = dream_json(dream, base);
+        if (!animation.curves.isEmpty())
+            fx["keyframes"] = animation.json();
+        return fx;
+    }
+
+    QString Clip::read_effects(const QJsonObject &fx, const QDir &base) {
+        if (!fx["shaders"].isArray())
+            return "Invalid shader chain.";
+        Clip parsed;
+        for (const auto &name : fx["shaders"].toArray())
+            parsed.shaders.append(name.toString());
+        parsed.dnn = fx["dnn"].toString();
+        parsed.model = file_path(base, fx["model"].toString());
+        parsed.gpu = fx["gpu"].toString();
+        parsed.history = fx["history"].toBool();
+        if (fx.contains("dream") && !read_dream(fx["dream"].toObject(), base, parsed.dream))
+            return "Invalid Deep Dream settings.";
+        if (fx.contains("keyframes") && (!fx["keyframes"].isObject() || !parsed.animation.read(fx["keyframes"].toObject(), frames())))
+            return "Invalid keyframe time, value or parameter.";
+        const auto error = validate_effects(parsed);
+        if (!error.isEmpty())
+            return error;
+        parsed.out = frames();
+        copy_effects(parsed);
+        return {};
+    }
+
+    void Clip::copy_effects(const Clip &other, bool replace_keys) {
+        shaders = other.shaders;
+        dnn = other.dnn;
+        model = other.model;
+        gpu = other.gpu;
+        history = other.history;
+        dream = other.dream;
+        if (!replace_keys)
+            return;
+        if (frames() == other.frames())
+            animation = other.animation;
+        else if (frames() == 1)
+            animation = other.animation.slice(0, 1);
+        else
+            animation = other.animation.retime(double(frames() - 1) / std::max(1, other.frames() - 1), frames());
+    }
+
+    namespace {
+        constexpr int max_preset_bytes = 8 * 1024 * 1024;
+        constexpr int max_preset_frames = 86400 * 60;
+    }
+
+    QString EffectPreset::save(const QString &path) const {
+        if (clip.frames() < 1 || clip.frames() > max_preset_frames)
+            return "Select a valid clip to save.";
+        for (const auto &issue : {validate_effects(clip), processing.validate()})
+            if (!issue.isEmpty())
+                return issue;
+        if (!clip.dnn.isEmpty() && clip.model.isEmpty())
+            return "Choose a DNN model or configuration before saving.";
+        const auto fx = clip.effects_json(QFileInfo(path).absoluteDir());
+        Keyframes checked;
+        if (!checked.read(fx["keyframes"].toObject(), clip.frames()))
+            return "Invalid keyframe time, value or parameter.";
+        const QJsonObject data{{"format", "acmxvk-timeline-effects"}, {"version", 1}, {"frames", clip.frames()},
+                               {"effects", fx}, {"processing", processing.json()}};
+        const auto bytes = QJsonDocument(data).toJson(QJsonDocument::Compact);
+        if (bytes.size() > max_preset_bytes)
+            return "This effect preset exceeds 8 MiB.";
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+            return file.errorString();
+        return {};
+    }
+
+    QString EffectPreset::load(const QString &path) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return file.errorString();
+        const auto bytes = file.read(max_preset_bytes + 1);
+        if (bytes.size() > max_preset_bytes)
+            return "This effect preset exceeds 8 MiB.";
+        const auto data = QJsonDocument::fromJson(bytes).object();
+        EffectPreset parsed;
+        parsed.clip.out = data["frames"].toInt();
+        if (data["format"] != "acmxvk-timeline-effects" || data["version"].toInt() != 1 || parsed.clip.out < 1 || parsed.clip.out > max_preset_frames)
+            return "Expected an ACMXVK timeline effect preset (version 1).";
+        const auto fx = data["effects"].toObject();
+        if (!fx["dnn"].isString() || !fx["model"].isString() || !fx["gpu"].isString() || !fx["history"].isBool() || (!fx["dnn"].toString().isEmpty() && fx["model"].toString().trimmed().isEmpty()))
+            return "Invalid or incomplete clip effects.";
+        const auto error = parsed.clip.read_effects(fx, QFileInfo(path).absoluteDir());
+        if (!error.isEmpty())
+            return error;
+        const auto issue = parsed.processing.read(data["processing"].toObject());
+        if (!issue.isEmpty())
+            return issue;
+        *this = parsed;
+        return {};
+    }
+
+    bool EffectPreset::apply(Project &project, int index, bool replace_keys, bool apply_processing) const {
+        if (index < 0 || index >= project.clips.size() || clip.frames() <= 0)
+            return false;
+        const auto &target = project.clips.at(index);
+        Clip edited = target;
+        edited.copy_effects(clip, replace_keys);
+        const bool global_change = apply_processing && project.processing.json() != processing.json();
+        if (!global_change && edited.effects_json(QDir::current()) == target.effects_json(QDir::current()))
+            return false;
+        project.clips[index] = edited;
+        if (global_change)
+            project.processing = processing;
+        return true;
+    }
+
     QJsonObject Project::json(const QString &directory) const {
         const QDir base(directory);
         const auto relative = [&](const QString &path) { return path.isEmpty() ? QString() : base.relativeFilePath(path); };
@@ -255,15 +372,15 @@ namespace acmxvk::timeline {
             files.append(relative(m.path));
         int version = !beat_markers.isEmpty() ? 4 : (has_mix() || reactivity.lane() ? 3 : 2);
         for (const Clip &c : clips) {
-            QJsonObject edit{{"source", c.source}, {"in", c.in}, {"out", c.out}, {"shaders", QJsonArray::fromStringList(c.shaders)}, {"dnn", c.dnn}, {"model", relative(c.model)}, {"gpu", c.gpu}, {"history", c.history}, {"mute", c.mute}};
-            if (c.dream.enabled || !c.dream.model_file.isEmpty()) {
-                edit["dream"] = dream_json(c.dream, base);
+            auto edit = c.effects_json(base);
+            edit["source"] = c.source;
+            edit["in"] = c.in;
+            edit["out"] = c.out;
+            edit["mute"] = c.mute;
+            if (edit.contains("dream"))
                 version = std::max(5, version);
-            }
-            if (!c.animation.curves.isEmpty()) {
-                edit["keyframes"] = c.animation.json();
+            if (edit.contains("keyframes"))
                 version = 6;
-            }
             edits.append(edit);
         }
         const auto &r = reactivity;
@@ -365,7 +482,7 @@ namespace acmxvk::timeline {
         }
         qint64 total = 0;
         for (const auto &entry : obj["clips"].toArray()) {
-            const QJsonObject edit = entry.toObject();
+            QJsonObject edit = entry.toObject();
             Clip c;
             c.source = edit["source"].toInt(-1);
             c.in = edit["in"].toInt(-1);
@@ -375,20 +492,12 @@ namespace acmxvk::timeline {
             total += c.frames();
             if (total > 86400 * p.fps)
                 return "The sequence exceeds 24 hours.";
-            if (!edit["shaders"].isArray())
-                return "Invalid shader chain.";
-            for (const auto &name : edit["shaders"].toArray())
-                c.shaders.append(name.toString());
-            c.dnn = edit["dnn"].toString();
-            c.model = file_path(base, edit["model"].toString());
-            c.gpu = edit["gpu"].toString();
-            c.history = edit["history"].toBool();
             c.mute = edit["mute"].toBool();
-            if (version >= 5 && edit.contains("dream") && !read_dream(edit["dream"].toObject(), base, c.dream))
-                return QString("Clip %1: invalid Deep Dream settings.").arg(p.clips.size() + 1);
-            if (version >= 6 && edit.contains("keyframes") && (!edit["keyframes"].isObject() || !c.animation.read(edit["keyframes"].toObject(), c.frames())))
-                return QString("Clip %1: invalid keyframe time, value or parameter.").arg(p.clips.size() + 1);
-            const QString error = validate_effects(c);
+            if (version < 6)
+                edit.remove("keyframes");
+            if (version < 5)
+                edit.remove("dream");
+            const auto error = c.read_effects(edit, base);
             if (!error.isEmpty())
                 return QString("Clip %1: ").arg(p.clips.size() + 1) + error;
             p.clips.append(c);
@@ -452,6 +561,57 @@ namespace acmxvk::timeline {
         return "> " + words.join(' ');
     }
 
+    namespace {
+        // A render checks many clips against one library. Load its metadata once.
+        struct EffectAssets {
+            QStringList available;
+            QList<acmx2::CustomUniformDefinition> uniforms;
+            bool loaded_uniforms = false;
+
+            QString check(const Clip &clip, const QString &library, const Tools &tools) {
+                const QString issue = validate_effects(clip);
+                if (!issue.isEmpty())
+                    return issue;
+                if (!clip.dnn.isEmpty() && !QFileInfo(clip.model).isFile())
+                    return "choose a DNN model or configuration file.";
+                if (clip.dream.enabled && !tools.dream_available)
+                    return "use ACMXVK built with WITH_DEEP_DREAM=ON or disable Deep Dream.";
+                if (clip.dream.enabled && !QFileInfo(clip.dream.model_file).isFile())
+                    return "Deep Dream model unavailable: " + clip.dream.model_file;
+                if (!clip.shaders.isEmpty() && available.isEmpty()) {
+                    QString error;
+                    if (!acmx2::load_shader_manifest(library, available, error))
+                        return error;
+                }
+                for (const auto &name : clip.shaders) {
+                    if (!available.contains(name) || !QFileInfo(QDir(library).filePath(name)).isFile())
+                        return "missing compiled shader " + name;
+                }
+                if (!clip.shaders.isEmpty()) {
+                    const auto &curves = clip.animation.curves;
+                    for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
+                        if (!it.key().startsWith("uniform."))
+                            continue;
+                        QString error;
+                        if (!loaded_uniforms && !acmx2::load_custom_uniforms(library, uniforms, error))
+                            return error;
+                        loaded_uniforms = true;
+                        const QString name = it.key().mid(8);
+                        const auto def = std::find_if(uniforms.cbegin(), uniforms.cend(), [&](const auto &u) { return u.name == name; });
+                        if (def == uniforms.cend())
+                            return "missing animated shader uniform " + name;
+                        for (double value : it.value())
+                            if (value < def->minimum || value > def->maximum)
+                                return "keyframe outside the library range for " + name;
+                    }
+                }
+                return {};
+            }
+        };
+    } // namespace
+
+    QString check_effect_assets(const Clip &clip, const QString &library, const Tools &tools) { return EffectAssets{}.check(clip, library, tools); }
+
     QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress, const ToolLog &log) {
         if (project.clips.isEmpty())
             return "Add at least one clip to the timeline.";
@@ -470,9 +630,7 @@ namespace acmxvk::timeline {
             return "The file extension must match the selected output container.";
         if (QFileInfo::exists(destination))
             return "Choose a new output filename. The destination already exists.";
-        QStringList available;
-        QList<acmx2::CustomUniformDefinition> uniforms;
-        bool loaded_uniforms = false;
+        EffectAssets assets;
         bool any_audio = false;
         const bool mix = project.has_mix();
         for (const auto &c : project.audio_clips) {
@@ -490,42 +648,9 @@ namespace acmxvk::timeline {
                 return label + "source video unavailable.";
             any_audio |= settings.audio != "none" && project.source_gain && !clip.mute && (reaction.replace_audio() || project.media[clip.source].audio);
             any_shaders |= !clip.shaders.isEmpty();
-            const QString issue = validate_effects(clip);
-            if (!issue.isEmpty())
-                return label + issue;
-            if (!clip.dnn.isEmpty() && !QFileInfo(clip.model).isFile())
-                return label + "choose a DNN model or configuration file.";
-            if (clip.dream.enabled && !tools.dream_available)
-                return label + "use ACMXVK built with WITH_DEEP_DREAM=ON or disable Deep Dream.";
-            if (clip.dream.enabled && !QFileInfo(clip.dream.model_file).isFile())
-                return label + "Deep Dream model unavailable: " + clip.dream.model_file;
-            if (!clip.shaders.isEmpty() && available.isEmpty()) {
-                QString error;
-                if (!acmx2::load_shader_manifest(project.library, available, error))
-                    return error;
-            }
-            for (const auto &name : clip.shaders) {
-                if (!available.contains(name) || !QFileInfo(QDir(project.library).filePath(name)).isFile())
-                    return label + "missing compiled shader " + name;
-            }
-            if (!clip.shaders.isEmpty()) {
-                const auto &curves = clip.animation.curves;
-                for (auto it = curves.cbegin(); it != curves.cend(); ++it) {
-                    if (!it.key().startsWith("uniform."))
-                        continue;
-                    QString error;
-                    if (!loaded_uniforms && !acmx2::load_custom_uniforms(project.library, uniforms, error))
-                        return label + error;
-                    loaded_uniforms = true;
-                    const QString name = it.key().mid(8);
-                    const auto def = std::find_if(uniforms.cbegin(), uniforms.cend(), [&](const auto &u) { return u.name == name; });
-                    if (def == uniforms.cend())
-                        return label + "missing animated shader uniform " + name;
-                    for (double value : it.value())
-                        if (value < def->minimum || value > def->maximum)
-                            return label + "keyframe outside the library range for " + name;
-                }
-            }
+            const auto error = assets.check(clip, project.library, tools);
+            if (!error.isEmpty())
+                return label + error;
         }
 
         // Keep every intermediate private and on the output volume for an atomic final rename.
