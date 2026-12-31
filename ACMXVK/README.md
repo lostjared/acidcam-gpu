@@ -118,7 +118,7 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    A video selected in the live session is added when the editor opens.
 2. Open **Timeline Properties** to choose an output size, frame rate, codecs
    and effect settings. The ruler shows
-   `hours:minutes:seconds:frames`. Drag along the ruler to scrub, step one frame
+   `hours:minutes:seconds:frames`. Drag along the ruler or **A1** waveform to scrub, step one frame
    at a time, or use **Play** to review the sources with the project's
    soundtrack. **Pause** keeps the current frame. Scrubbing is silent.
 3. Click **Split at playhead** (`Ctrl+K`) at the start and end of the portion to
@@ -165,6 +165,21 @@ The launcher uses SDL2 for audio monitoring when available at build time.
 Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
+
+### Audio waveforms
+
+**A1** shows the soundtrack under each clip. Use **Zoom** to locate a peak,
+drag across the waveform to position the playhead, then press **Ctrl+K**
+to split there. Drag the video clip in **V1** to reorder it.
+
+The waveform follows source trims or, when an external file replaces the
+soundtrack, its position and loop setting across cuts. Muted sections and
+clips without audible sound show a flat line. A file used only for shader
+reactivity appears in the label while the waveform follows the source audio.
+
+FFmpeg builds waveforms in the background. Clips using the same file share
+the data in memory. Reopening the editor rebuilds the waveforms without
+writing extra files beside your media.
 
 ### Timeline Properties
 

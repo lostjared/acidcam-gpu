@@ -1,6 +1,7 @@
 #include "timeline-editor.hpp"
 #include "shader-manifest.hpp"
 #include "timeline-playback.hpp"
+#include "timeline-waveform.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
 #include <algorithm>
@@ -25,6 +26,9 @@ namespace acmxvk::timeline {
           public:
             const Project &project;
             QHash<QString, QPixmap> thumbnails;
+            WaveformCache waveforms;
+            static constexpr int audio_top = 132;
+            static constexpr int audio_height = 64;
             int head = 0;
             int selected = -1;
             double scale = 1;
@@ -32,9 +36,10 @@ namespace acmxvk::timeline {
             std::function<void(int, int)> move_clip;
 
             explicit Tracks(const Project &edit) : project(edit) {
-                setFixedHeight(168);
+                setFixedHeight(audio_top + audio_height);
+                connect(&waveforms, &WaveformCache::changed, this, [this] { update(0, audio_top, width(), audio_height); });
                 setMouseTracking(true);
-                setToolTip("Drag the ruler to scrub. Drag a clip onto another clip to move it.");
+                setToolTip("Drag the ruler or audio waveform to scrub. Drag a video clip onto another clip to move it.");
             }
 
             void fit(int width, int zoom) {
@@ -52,7 +57,8 @@ namespace acmxvk::timeline {
                 if (event->button() != Qt::LeftButton || project.clips.isEmpty())
                     return;
                 const int pos = frame(event->pos().x());
-                drag = event->pos().y() >= 31 ? project.at(pos) : -1;
+                const int y = event->pos().y();
+                drag = y >= 31 && y < audio_top ? project.at(pos) : -1;
                 seek(pos);
             }
 
@@ -69,7 +75,13 @@ namespace acmxvk::timeline {
                     const int i = project.at(pos);
                     if (i >= 0) {
                         const auto &c = project.clips[i];
-                        setToolTip(timecode(pos, project.fps) + "  " + basename(project.media[c.source].path) + "\n" + effects(c));
+                        if (event->pos().y() >= audio_top) {
+                            const auto track = soundtrack(project, c, project.start(i));
+                            const QString label = track.path.isEmpty() ? "Silent" : basename(track.path);
+                            setToolTip(timecode(pos, project.fps) + "  " + label + "\nDrag here to scrub the timeline.");
+                        } else {
+                            setToolTip(timecode(pos, project.fps) + "  " + basename(project.media[c.source].path) + "\n" + effects(c));
+                        }
                     }
                 }
             }
@@ -79,6 +91,39 @@ namespace acmxvk::timeline {
                     move_clip(drag, target);
                 drag = target = -1;
                 update();
+            }
+
+            void draw_waveform(QPainter &p, const QRect &visible, int x, int w, int start, int end, const Soundtrack &track, const WaveformCache::Entry *entry) const {
+                constexpr int top = audio_top + 22;
+                constexpr int mid = top + 18;
+                const bool audible = !track.path.isEmpty();
+                p.fillRect(x, top, w, 36, audible ? QColor("#103c35") : QColor("#1d252d"));
+                p.setPen(audible ? QColor("#438779") : QColor("#465160"));
+                p.drawLine(x, mid, x + w - 1, mid);
+                if (!entry || entry->failed)
+                    return;
+                const int left = std::max(x, visible.left());
+                const int right = std::min(x + w, visible.right() + 1);
+                const int per_frame = Waveform::rate / project.fps;
+                const qint64 offset = qint64(track.first) * per_frame;
+                // Include peaks at both clip edges, even when the separator
+                // leaves only one drawable column for a short clip.
+                const auto sample = [&](int pixel) {
+                    if (pixel == x)
+                        return offset;
+                    if (pixel == x + w)
+                        return offset + qint64(end - start) * per_frame;
+                    return offset + qint64((pixel / scale - start) * per_frame);
+                };
+                p.setPen(QColor("#62dfbe"));
+                for (int pixel = left; pixel < right; ++pixel) {
+                    const auto first = sample(pixel);
+                    const int level = entry->waveform.peak(first, std::max(first + 1, sample(pixel + 1)), track.loop && entry->ready);
+                    if (level) {
+                        const int h = std::max(1, (level * 17 + 127) / 255);
+                        p.drawLine(pixel, mid - h, pixel, mid + h);
+                    }
+                }
             }
 
             void paintEvent(QPaintEvent *event) override {
@@ -125,16 +170,24 @@ namespace acmxvk::timeline {
                     band(93, 36, c.processed() ? QColor("#704078") : QColor("#303341"), effects(c));
                     const auto &r = project.reactivity;
                     const bool muted = c.mute || project.output.audio == "none";
-                    const bool audible = !muted && (m.audio || r.replace_audio());
+                    const int clip_start = start - c.frames();
+                    const auto track = soundtrack(project, c, clip_start);
+                    const bool audible = !track.path.isEmpty();
+                    const auto *entry = waveforms.find(track.path);
                     QString sound = muted ? "Muted" : r.replace_audio() ? basename(r.file) : m.audio ? "Source audio" : "Silent";
                     if (!c.shaders.isEmpty() && r.external())
                         sound += r.replace_audio() && audible ? "  /  Reactive" : "  /  FX: " + basename(r.file);
                     else if (!c.shaders.isEmpty() && r.source == "video" && m.audio)
                         sound += "  /  FX: source";
-                    band(132, 30, audible ? QColor("#186050") : QColor("#272d35"), sound);
+                    if (audible && (!entry || entry->failed))
+                        sound += "  /  Waveform unavailable";
+                    else if (entry && !entry->ready)
+                        sound += "  /  Loading waveform...";
+                    band(audio_top, 22, audible ? QColor("#186050") : QColor("#272d35"), sound);
+                    draw_waveform(p, event->rect(), x, w, clip_start, start, track, entry);
                     if (i == selected || i == target) {
                         p.setPen(QPen(i == target ? QColor("#66e7db") : QColor("#ffd36b"), 2));
-                        p.drawRect(x + 1, 32, std::max(0, w - 2), 129);
+                        p.drawRect(x + 1, 32, std::max(0, w - 2), height() - 39);
                     }
                 }
                 const int x = qRound(head * scale);
@@ -403,6 +456,8 @@ namespace acmxvk::timeline {
                     tools.ffmpeg = path;
                     QSettings("LostSideDead", "acmx2").setValue("timeline/ffmpeg", path);
                     tracks->thumbnails.clear();
+                    tracks->waveforms.refresh(project, tools.ffmpeg);
+                    tracks->update();
                     next_thumbnail();
                     select(state.frame);
                 }
@@ -609,7 +664,7 @@ namespace acmxvk::timeline {
             auto *lanes = row(root);
             auto *labels = new QVBoxLayout;
             labels->setSpacing(0);
-            for (const auto &entry : QList<QPair<QString, int>>{{"TIME", 31}, {"V1", 62}, {"FX", 39}, {"A1", 36}}) {
+            for (const auto &entry : QList<QPair<QString, int>>{{"TIME", 31}, {"V1", 62}, {"FX", 39}, {"A1", Tracks::audio_height}}) {
                 auto *label = new QLabel(entry.first);
                 label->setFixedHeight(entry.second);
                 label->setAlignment(Qt::AlignCenter);
@@ -620,7 +675,7 @@ namespace acmxvk::timeline {
             scroll->setWidget(tracks);
             scroll->viewport()->setStyleSheet("background:#141820;");
             scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            scroll->setFixedHeight(194);
+            scroll->setFixedHeight(tracks->height() + 26);
             scroll->viewport()->installEventFilter(this);
             lanes->addWidget(scroll);
             auto *footer = row(layout);
@@ -652,6 +707,7 @@ namespace acmxvk::timeline {
                 scroll->ensureVisible(qRound(state.frame * tracks->scale), 0);
             });
             tracks->seek = [this](int frame) { select(frame); };
+            connect(&tracks->waveforms, &WaveformCache::message, console, &Console::append);
             tracks->move_clip = [this](int src, int dst) { shift(src, dst); };
             connect(fps, &QComboBox::currentTextChanged, this, [this](const QString &value) {
                 if (updating)
@@ -783,6 +839,7 @@ namespace acmxvk::timeline {
                 entry->setIcon(tracks->thumbnails.value(m.path));
             }
             next_thumbnail();
+            tracks->waveforms.refresh(project, tools.ffmpeg);
             bin->setCurrentRow(current >= 0 && current < bin->count() ? current : bin->count() - 1);
             tracks->fit(scroll->viewport()->width(), zoom->value());
             updating = false;

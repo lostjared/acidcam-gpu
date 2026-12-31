@@ -1,3 +1,4 @@
+#include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
 #include <QDir>
@@ -9,8 +10,52 @@
 
 using namespace acmxvk::timeline;
 
+static bool test_waveform() {
+    // One quiet bucket, a full-scale stereo transient, then a partial bucket.
+    Waveform wave;
+    const auto pulse = QByteArray::fromHex("ff7f0080");
+    QByteArray pcm(481 * 4, '\0');
+    pcm.replace(240 * 4, 4, pulse);
+    wave.append(pcm.left(961));
+    wave.append(pcm.mid(961));
+    wave.finish();
+    if (wave.peak(0, 240, false) || wave.peak(240, 480, false) != 255 || wave.peak(480, 960, false))
+        return false;
+    if (wave.peak(481, 721, true) || wave.peak(721, 722, true) != 255 || wave.peak(480, 722, true) != 255)
+        return false;
+    Waveform long_clip;
+    QByteArray quiet(240 * 4 * 128, '\0');
+    long_clip.append(quiet + pulse + quiet);
+    long_clip.finish();
+    if (long_clip.peak(0, 128 * 240, false) || long_clip.peak(0, 256 * 240, false) != 255 || long_clip.peak(3000000000LL, 3000000001LL, false))
+        return false;
+
+    Project edit;
+    edit.media.append(Media{"video.mkv", 5, true});
+    Clip clip{0, 30, 90};
+    edit.reactivity.source = "file";
+    edit.reactivity.file = "track.wav";
+    edit.reactivity.loop = true;
+    const auto source = soundtrack(edit, clip, 15);
+    if (source.path != "video.mkv" || source.first != 30 || source.loop)
+        return false;
+    edit.reactivity.soundtrack = true;
+    edit.timeline_offset = 90;
+    const auto track = soundtrack(edit, clip, 15);
+    if (track.path != "track.wav" || track.first != 105 || !track.loop)
+        return false;
+    clip.mute = true;
+    if (!soundtrack(edit, clip, 15).path.isEmpty())
+        return false;
+    clip.mute = false;
+    edit.output.audio = "none";
+    return soundtrack(edit, clip, 15).path.isEmpty();
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_waveform())
+        return 34;
     // Preview and export use the same sample boundaries, including after
     // long seeks where 32-bit sample offsets would wrap.
     const auto filter = audio_filter(24 * 60 * 60 * 15, 13, 24);

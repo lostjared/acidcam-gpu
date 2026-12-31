@@ -135,6 +135,7 @@ app = project.QtProgram(
         "timeline-properties.cpp",
         "timeline-editor.cpp",
         "timeline-playback.cpp",
+        "timeline-waveform.cpp",
         "uniform-reference.cpp",
         "qresource.qrc",
         *windows_icon_source(
