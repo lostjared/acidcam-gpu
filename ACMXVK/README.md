@@ -204,8 +204,11 @@ console is hidden. Turn off **Auto-scroll** to read earlier output, use
 **Copy all** or **Save log** to keep it, or **Clear** to start fresh. Logs
 can contain full file paths.
 
-During previews and exports, the bottom bar shows progress and a **Cancel**
-button. Closing the log leaves the job running.
+The log opens automatically at the start of every export. Closing it leaves
+the job running. When the video is saved, **Render complete** shows its path
+and offers **Open folder**. Effect previews leave the log as you set it and
+start playing without a popup. The bottom bar shows progress and a **Cancel**
+button for both previews and exports.
 
 ## Requirements
 

@@ -232,6 +232,7 @@ namespace acmxvk::timeline {
             QLabel *monitor = new QLabel;
             QLabel *status = new QLabel;
             Console *console = new Console(this);
+            QPushButton *log_toggle = nullptr;
             QWidget *workspace = new QWidget;
             QProgressBar *progress = new QProgressBar;
             QPushButton *cancel = nullptr;
@@ -278,6 +279,7 @@ namespace acmxvk::timeline {
             void cut();
             void stop_monitor();
             void show_video(const QString &file = {});
+            void show_log();
             void run(bool preview);
             bool save(bool choose);
             bool confirm();
@@ -596,9 +598,17 @@ namespace acmxvk::timeline {
                 status->setText("Cancelling...");
             });
             cancel->hide();
-            auto *toggle = button(footer, "Show log", [this] { console->setVisible(!console->isVisible()); }, QKeySequence("Ctrl+L"));
-            connect(console, &QDialog::finished, this, [toggle] { toggle->setText("Show log"); });
-            connect(toggle, &QPushButton::clicked, this, [this, toggle] { toggle->setText(console->isVisible() ? "Hide log" : "Show log"); });
+            log_toggle = button(
+                footer,
+                "Show log",
+                [this] {
+                    if (console->isVisible())
+                        console->close();
+                    else
+                        show_log();
+                },
+                QKeySequence("Ctrl+L"));
+            connect(console, &QDialog::finished, this, [this] { log_toggle->setText("Show log"); });
             status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             status->setText("Add or drop videos. Scrub the ruler, split a clip and select effects for each section.");
             connect(zoom, &QSlider::valueChanged, this, [this] {
@@ -956,6 +966,12 @@ namespace acmxvk::timeline {
             proc->start(tools.ffmpeg, args);
         }
 
+        void Editor::show_log() {
+            console->show();
+            console->raise();
+            log_toggle->setText("Hide log");
+        }
+
         void Editor::run(bool preview) {
             if (rendering || project.clips.isEmpty()) {
                 status->setText("Add a video before rendering.");
@@ -998,6 +1014,8 @@ namespace acmxvk::timeline {
             setAcceptDrops(false);
             status->setText("Checking media...");
             console->append("\n[" + QTime::currentTime().toString("HH:mm:ss") + "] " + (preview ? "Preview" : "Render") + "  /  " + destination);
+            if (!preview)
+                show_log();
             progress->setRange(0, 0);
             progress->reset();
             progress->show();
@@ -1031,6 +1049,14 @@ namespace acmxvk::timeline {
                     console->append("Rendered  /  " + destination);
                     status->setText("Rendered  /  " + destination);
                     status->setToolTip(destination);
+                    QMessageBox done(QMessageBox::Information, "Render complete", "Your video has been saved.", QMessageBox::Ok, console->isVisible() ? console->window() : this);
+                    done.setTextFormat(Qt::PlainText);
+                    done.setInformativeText(QDir::toNativeSeparators(destination));
+                    auto *folder = done.addButton("Open folder", QMessageBox::ActionRole);
+                    done.setDefaultButton(QMessageBox::Ok);
+                    done.exec();
+                    if (done.clickedButton() == folder)
+                        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(destination).absolutePath()));
                 }
             });
             worker = QtConcurrent::run([this, job, config = tools, destination] {
