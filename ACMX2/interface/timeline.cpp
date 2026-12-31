@@ -130,6 +130,14 @@ namespace acmxvk::timeline {
                 c.transition.frames = std::max(2, qRound(double(c.transition.frames) * rate / fps));
         }
         const auto convert = [&](int value) { return qRound(double(value) * rate / fps); };
+        for (auto &layer : converted.adjustments) {
+            auto &c = layer.effects;
+            c.in = convert(c.in);
+            c.out = convert(c.out);
+            if (c.frames() <= 0)
+                return false;
+            c.animation = c.animation.retime(double(rate) / fps, c.frames());
+        }
         for (auto &clip : converted.video_clips) {
             clip.start = convert(clip.start);
             clip.in = convert(clip.in);
@@ -157,6 +165,32 @@ namespace acmxvk::timeline {
         }
         *this = converted;
         return true;
+    }
+
+    QString Project::validate_adjustments() const {
+        for (const auto &layer : adjustments) {
+            const auto &c = layer.effects;
+            if (c.in < 0 || c.out <= c.in || c.out > fps * 86400 || layer.opacity < 0 || layer.opacity > 100 || !c.processed())
+                return "Each adjustment needs an effect, a valid frame range and an opacity between 0 and 100%.";
+        }
+        return {};
+    }
+
+    QVector<Adjustment> Project::active_adjustments() const {
+        const int end = timeline_offset + frames();
+        QVector<Adjustment> result;
+        for (auto layer : adjustments) {
+            if (!layer.active() || !layer.overlaps(timeline_offset, end))
+                continue;
+            auto &c = layer.effects;
+            const int skip = std::max(0, timeline_offset - c.in);
+            c.in += skip;
+            c.out = std::min(c.out, end);
+            c.initial_time = c.animation.elapsed(skip, processing.speed, fps);
+            c.animation = c.animation.slice(skip, c.frames());
+            result.append(layer);
+        }
+        return result;
     }
 
     Project Project::range(int first, int count) const {
@@ -193,6 +227,10 @@ namespace acmxvk::timeline {
         }
         part.audio_clips.clear();
         const int end = part.timeline_offset + part.frames();
+        part.adjustments.clear();
+        for (const auto &layer : adjustments)
+            if (layer.active() && layer.overlaps(part.timeline_offset, end))
+                part.adjustments.append(layer);
         part.video_clips.clear();
         for (const auto &c : video_clips)
             if (c.overlaps(part.timeline_offset, end))
@@ -431,6 +469,8 @@ namespace acmxvk::timeline {
         }
         if (has_video_tracks())
             version = 9;
+        if (!adjustments.isEmpty())
+            version = 10;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -450,6 +490,14 @@ namespace acmxvk::timeline {
         }
         if (version >= 9)
             write_video(object);
+        if (version >= 10) {
+            QJsonArray layers;
+            for (const auto &layer : adjustments) {
+                const auto &c = layer.effects;
+                layers.append(QJsonObject{{"in", c.in}, {"out", c.out}, {"opacity", layer.opacity}, {"enabled", layer.enabled}, {"effects", c.effects_json(base)}});
+            }
+            object["adjustments"] = layers;
+        }
         return object;
     }
 
@@ -459,8 +507,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 9 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 9).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 10 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 10).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -533,6 +581,27 @@ namespace acmxvk::timeline {
         if (version >= 9) {
             const auto error = p.read_video(obj);
             if (!error.isEmpty())
+                return error;
+        }
+        if (version >= 10) {
+            if (!obj["adjustments"].isArray())
+                return "Expected a list of adjustment layers.";
+            for (const auto &item : obj["adjustments"].toArray()) {
+                const auto data = item.toObject();
+                Adjustment layer;
+                auto &c = layer.effects;
+                c.in = data["in"].toInt(-1);
+                c.out = data["out"].toInt(-1);
+                if (c.in < 0 || c.out <= c.in || c.out > 86400 * p.fps || !data["enabled"].isBool())
+                    return "Invalid adjustment range or visibility.";
+                layer.enabled = data["enabled"].toBool();
+                layer.opacity = data["opacity"].toInt(-1);
+                const auto error = c.read_effects(data["effects"].toObject(), base);
+                if (!error.isEmpty())
+                    return "Adjustment layer: " + error;
+                p.adjustments.append(layer);
+            }
+            if (const auto error = p.validate_adjustments(); !error.isEmpty())
                 return error;
         }
         qint64 total = 0;
@@ -682,7 +751,7 @@ namespace acmxvk::timeline {
         const Output &settings = project.output;
         const Processing &fx = project.processing;
         const Reactivity &reaction = project.reactivity;
-        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_video(), project.validate_transitions(true)})
+        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_video(), project.validate_adjustments(), project.validate_transitions(true)})
             if (!issue.isEmpty())
                 return issue;
         const auto overlays = project.visible_video();
@@ -708,7 +777,16 @@ namespace acmxvk::timeline {
                 return "Audio clip unavailable: " + c.path;
             any_audio |= settings.audio != "none" && !c.mute && c.gain > 0;
         }
-        bool any_shaders = false;
+        bool adjustment_shaders = false;
+        const auto adjustments = project.active_adjustments();
+        for (const auto &layer : adjustments) {
+            const auto error = assets.check(layer.effects, project.library, tools);
+            if (!error.isEmpty())
+                return "Adjustment at " + timecode(layer.effects.in, project.fps) + ": " + error;
+            adjustment_shaders |= layer.effects.has_shaders();
+        }
+        const bool source_reaction = adjustment_shaders && reaction.source == "video";
+        bool any_shaders = adjustment_shaders;
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &clip = project.clips[i];
             const QString label = QString("Clip %1: ").arg(i + 1);
@@ -728,7 +806,7 @@ namespace acmxvk::timeline {
         const QDir work(scratch.path());
         const int warning_frames = settings.warning ? 4 * project.fps : 0;
         const auto needs_engine = [&](int i) { return project.clips[i].primary_processed() || fx.mitigation || (i == 0 && settings.warning); };
-        const auto blend = [&](int i) { return project.clips[i].processed() && project.clips[i].animation.curves.contains("strength"); };
+        const auto blend = [](const Clip &c) { return c.processed() && c.animation.curves.contains("strength"); };
         const auto write = [&](const QString &name, const QByteArray &bytes) {
             QFile file(work.filePath(name));
             return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
@@ -740,10 +818,17 @@ namespace acmxvk::timeline {
         int step = 0, total = project.clips.size() + 2 + int(need_track) + batches;
         for (int i = 0; i < project.clips.size(); ++i) {
             const auto &c = project.clips[i];
-            total += int(needs_engine(i)) + int(blend(i)) + int(mix && any_audio && c.span());
+            total += int(needs_engine(i)) + int(blend(c)) + int(mix && any_audio && c.span()) + int(source_reaction && c.span());
             if (c.morphing())
                 total += 2; // Render B and mix the two processed chains.
             total += int(c.span() && (c.transition.frames || (i && project.clips[i - 1].transition.frames)));
+        }
+        const auto replaces_picture = [&](const Adjustment &layer) {
+            return !warning_frames && layer.opacity == 100 && layer.effects.frames() == project.frames();
+        };
+        for (const auto &layer : adjustments) {
+            const auto &c = layer.effects;
+            total += 1 + int(!replaces_picture(layer)) + int(c.primary_processed() || fx.mitigation) + int(blend(c)) + (c.morphing() ? 2 : 0);
         }
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
             if (cancel)
@@ -810,7 +895,7 @@ namespace acmxvk::timeline {
 
         const QString fps = QString::number(project.fps);
         const QStringList ffmpeg_options{"-nostdin", "-hide_banner", "-v", log ? "info" : "error", "-xerror"};
-        QByteArray videos, audio;
+        QByteArray videos, audio, analysis;
         // Check encoder availability, driver support and the muxer before processing a long edit.
         QStringList trial = ffmpeg_options;
         trial << "-f" << "lavfi" << "-i" << QString("color=s=%1x%2:r=%3").arg(project.size.width()).arg(project.size.height()).arg(fps);
@@ -837,54 +922,12 @@ namespace acmxvk::timeline {
             if (!issue.isEmpty())
                 return issue;
         }
-        int timeline_frame = 0;
-        QString previous;
-        for (int i = 0; i < project.clips.size(); ++i) {
-            const Clip &c = project.clips[i];
-            const Media &m = project.media[c.source];
-            const QString id = QString::number(i);
-            const QString input = "cut" + id + ".mkv";
+        // A layer runs as one continuous cut, preserving shader history across
+        // the underlying edits. Both paths share keyframes, morphs and strength.
+        const auto process_cut = [&](const Clip &c, const QString &input, const QString &id, const QString &label,
+                                     bool react, bool warning, QString &video) -> QString {
             const QString output = "fx" + id + ".mkv";
-            const QString sound = "audio" + id + ".wav";
-            const int video_frames = c.frames() + (i == 0 ? warning_frames : 0);
-            const QString label = QString("Clip %1 of %2  /  %3").arg(i + 1).arg(project.clips.size()).arg(QFileInfo(m.path).fileName());
-            QStringList prepare = ffmpeg_options;
-            // Seek to a whole second before the cut and trim after resampling. This
-            // preserves the frame on either side of a split between source timestamps.
-            const int seek = std::max(0, c.in / project.fps - 1);
-            const int skip = c.in - seek * project.fps;
-            prepare << "-ss" << QString::number(seek) << "-i" << m.path;
-            const bool react = c.has_shaders() && (need_track || (reaction.source == "video" && m.audio));
-            const bool silent = c.mute || (!m.audio && !reaction.replace_audio());
-            const bool use_track = (react && need_track) || (!mix && any_audio && !silent && reaction.replace_audio());
-            if (use_track)
-                prepare << "-ss" << seconds(timeline_frame, project.fps) << "-i" << "reaction.wav";
-            if (!mix && any_audio && silent)
-                prepare << "-f" << "lavfi" << "-i" << "anullsrc=r=48000:cl=stereo";
-            // Normalize once at the project clock. Pad the fractional last frame at EOF.
-            const QString vf = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,setpts=PTS-STARTPTS,%3,setsar=1,format=yuv420p").arg(fps).arg(skip).arg(fx.scale_filter(project.size));
-            prepare << "-map" << "0:V:0" << "-vf" << vf << "-frames:v" << QString::number(c.frames()) << "-c:v" << "ffv1";
-            // The engine's offline source-audio mode follows decoded video
-            // timestamps. Its input is independent of the exported soundtrack.
-            if (react)
-                prepare << audio_options(need_track ? "1:a:0" : "0:a:0", need_track ? 0 : skip, c.frames());
-            prepare << input;
-            if (any_audio && mix && c.span()) {
-                auto args = ffmpeg_options;
-                args << mix_audio(project, timeline_frame, c.span()) << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << sound;
-                const auto issue = run(tools.ffmpeg, args, "Mixing audio  /  " + label);
-                if (!issue.isEmpty())
-                    return issue;
-            } else if (any_audio && !mix) {
-                QString stream = reaction.replace_audio() ? "1:a:0" : "0:a:0";
-                if (silent)
-                    stream = use_track ? "2:a:0" : "1:a:0";
-                prepare << audio_options(stream, silent || reaction.replace_audio() ? 0 : skip, c.frames()) << "-rf64" << "auto" << sound;
-            }
-            timeline_frame += c.span();
-            QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
-            if (!error.isEmpty())
-                return error;
+            const int video_frames = c.frames() + (warning ? warning_frames : 0);
             const auto check_video = [&](const QString &path) -> QString {
                 const auto check = acmx2::media::probe(work.filePath(path), false);
                 const double duration = check.json["format"].toObject()["duration"].toString().toDouble();
@@ -899,7 +942,7 @@ namespace acmxvk::timeline {
                 const bool reactive = react && !branch.shaders.isEmpty();
                 if (reactive)
                     args += reaction.arguments();
-                if (!c.animation.curves.isEmpty()) {
+                if (!c.animation.curves.isEmpty() || c.initial_time != 0) {
                     auto curves = c.animation.json();
                     // These two curves are applied after both shader chains.
                     curves.remove("strength");
@@ -922,7 +965,7 @@ namespace acmxvk::timeline {
                         args << "--timeline-keyframes" << file;
                     }
                 }
-                if (i == 0 && settings.warning)
+                if (warning)
                     args << "--photosensitivity-warning";
                 const auto issue = run(tools.acmxvk, args, stage + "  /  " + label);
                 return issue.isEmpty() ? check_video(path) : issue;
@@ -962,8 +1005,8 @@ namespace acmxvk::timeline {
 
             // Run independent histories from the same cut, with one soundtrack.
             // An empty A without other effects uses the original frames directly.
-            QString video = needs_engine(i) ? output : input;
-            error = video == input ? check_video(input) : process(c, output, c.morphing() ? "Processing chain A" : "Processing");
+            video = c.primary_processed() || fx.mitigation || warning ? output : input;
+            QString error = video == input ? check_video(input) : process(c, output, c.morphing() ? "Processing chain A" : "Processing");
             if (!error.isEmpty())
                 return error;
             if (c.morphing()) {
@@ -982,7 +1025,7 @@ namespace acmxvk::timeline {
                 QFile::remove(work.filePath(second));
                 video = mixed;
             }
-            if (blend(i)) {
+            if (blend(c)) {
                 const auto mixed = "blend" + id + ".mkv";
                 error = merge("strength", input, video, mixed);
                 if (!error.isEmpty())
@@ -992,6 +1035,71 @@ namespace acmxvk::timeline {
             }
             if (video != input)
                 QFile::remove(work.filePath(input));
+            return {};
+        };
+
+        int timeline_frame = 0;
+        QString previous;
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const Clip &c = project.clips[i];
+            const Media &m = project.media[c.source];
+            const QString id = QString::number(i);
+            const QString input = "cut" + id + ".mkv";
+            const QString sound = "audio" + id + ".wav";
+            const int video_frames = c.frames() + (i == 0 ? warning_frames : 0);
+            const QString label = QString("Clip %1 of %2  /  %3").arg(i + 1).arg(project.clips.size()).arg(QFileInfo(m.path).fileName());
+            QStringList prepare = ffmpeg_options;
+            // Seek to a whole second before the cut and trim after resampling. This
+            // preserves the frame on either side of a split between source timestamps.
+            const int seek = std::max(0, c.in / project.fps - 1);
+            const int skip = c.in - seek * project.fps;
+            prepare << "-ss" << QString::number(seek) << "-i" << m.path;
+            const bool react = c.has_shaders() && (need_track || (reaction.source == "video" && m.audio));
+            const bool silent = c.mute || (!m.audio && !reaction.replace_audio());
+            const bool use_track = (react && need_track) || (!mix && any_audio && !silent && reaction.replace_audio());
+            if (use_track)
+                prepare << "-ss" << seconds(timeline_frame, project.fps) << "-i" << "reaction.wav";
+            if (!mix && any_audio && silent)
+                prepare << "-f" << "lavfi" << "-i" << "anullsrc=r=48000:cl=stereo";
+            // Normalize once at the project clock. Pad the fractional last frame at EOF.
+            const QString vf = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,setpts=PTS-STARTPTS,%3,setsar=1,format=yuv420p").arg(fps).arg(skip).arg(fx.scale_filter(project.size));
+            prepare << "-map" << "0:V:0" << "-vf" << vf << "-frames:v" << QString::number(c.frames()) << "-c:v" << "ffv1";
+            // The engine's offline source-audio mode follows decoded video
+            // timestamps. Its input is independent of the exported soundtrack.
+            if (react)
+                prepare << audio_options(need_track ? "1:a:0" : "0:a:0", need_track ? 0 : skip, c.frames());
+            prepare << input;
+            if (any_audio && mix && c.span()) {
+                auto args = ffmpeg_options;
+                args << mix_audio(project, timeline_frame, c.span()) << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << sound;
+                const auto issue = run(tools.ffmpeg, args, "Mixing audio  /  " + label);
+                if (!issue.isEmpty())
+                    return issue;
+            } else if (any_audio && !mix) {
+                QString stream = reaction.replace_audio() ? "1:a:0" : "0:a:0";
+                if (silent)
+                    stream = use_track ? "2:a:0" : "1:a:0";
+                prepare << audio_options(stream, silent || reaction.replace_audio() ? 0 : skip, c.frames()) << "-rf64" << "auto" << sound;
+            }
+            // A layer can cross several V1 clips. Build the source analysis
+            // stream independently of export audio, including cuts and fades.
+            if (source_reaction && c.span()) {
+                const auto file = "analysis" + id + ".wav";
+                auto args = ffmpeg_options;
+                args << mix_audio(project, timeline_frame, c.span(), 1) << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << file;
+                const auto issue = run(tools.ffmpeg, args, "Preparing adjustment audio  /  " + label);
+                if (!issue.isEmpty())
+                    return issue;
+                analysis += "file " + file.toLatin1() + "\n";
+            }
+            timeline_frame += c.span();
+            QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
+            if (!error.isEmpty())
+                return error;
+            QString video;
+            error = process_cut(c, input, id, label, react, i == 0 && settings.warning, video);
+            if (!error.isEmpty())
+                return error;
             // Keep the processed tail for the next boundary. A preview that
             // starts inside a transition has no standalone first segment.
             const int length = video_frames - c.transition.frames;
@@ -1028,20 +1136,69 @@ namespace acmxvk::timeline {
             if (any_audio)
                 audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.span(), project.fps).toLatin1() + "\n";
         }
-        if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)))
+        if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)) || (source_reaction && !write("analysis.txt", analysis)))
             return "Could not write the temporary edit lists. Check available disk space.";
         QStringList video_input{"-f", "concat", "-i", "video.txt"};
         QString composite;
+        const auto use_composite = [&](const QString &path) {
+            if (!composite.isEmpty())
+                QFile::remove(work.filePath(composite));
+            composite = path;
+            video_input = QStringList{"-i", path};
+        };
         for (int k = 0; k < overlays.size(); k += batch_size) {
             const auto path = QString("layers%1.mkv").arg(k);
             const auto args = ffmpeg_options + video_input + project.composite_arguments(overlays.mid(k, batch_size), warning_frames) + QStringList{path};
             const auto issue = run(tools.ffmpeg, args, QString("Compositing video tracks %1 / %2").arg(k / batch_size + 1).arg(batches));
             if (!issue.isEmpty())
                 return issue;
-            if (!composite.isEmpty())
-                QFile::remove(work.filePath(composite));
-            composite = path;
-            video_input = QStringList{"-i", path};
+            use_composite(path);
+        }
+        for (int i = 0; i < adjustments.size(); ++i) {
+            const auto &layer = adjustments[i];
+            const auto &c = layer.effects;
+            const int start = c.in - project.timeline_offset;
+            const int offset = start + warning_frames;
+            const QString id = "adjust" + QString::number(i);
+            const auto input = id + ".mkv";
+            const auto label = QString("Adjustment %1 / %2").arg(i + 1).arg(adjustments.size());
+            const bool react = c.has_shaders() && (need_track || source_reaction);
+            auto prepare = ffmpeg_options + video_input;
+            if (react) {
+                if (source_reaction)
+                    prepare << "-f" << "concat" << "-i" << "analysis.txt";
+                else
+                    prepare << "-i" << "reaction.wav";
+                prepare << audio_options("1:a:0", start, c.frames());
+            }
+            prepare << "-map" << "0:v" << "-vf" << QString("trim=start_frame=%1:end_frame=%2,settb=1/%3,setpts=N,format=yuv420p").arg(offset).arg(offset + c.frames()).arg(fps)
+                    << "-r" << fps << "-c:v" << "ffv1" << input;
+            auto issue = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
+            if (!issue.isEmpty())
+                return issue;
+            QString processed;
+            issue = process_cut(c, input, id, label, react, false, processed);
+            if (!issue.isEmpty())
+                return issue;
+            if (replaces_picture(layer)) {
+                use_composite(processed);
+                continue;
+            }
+
+            // Use the original composite as the clock. Frames outside the
+            // layer (including any warning intro) pass through unchanged.
+            const auto path = id + "-composite.mkv";
+            const auto filter = QString("[0:v]format=yuv420p,settb=1/%1,setpts=N[base];"
+                                        "[1:v]format=yuv420p,settb=1/%1,setpts=N+%2[fx];"
+                                        "[base][fx]blend=all_mode=normal:all_opacity=%3:eof_action=pass:repeatlast=0[out]")
+                                    .arg(fps).arg(offset).arg((100 - layer.opacity) / 100.0);
+            auto args = ffmpeg_options + video_input;
+            args << "-i" << processed << "-filter_complex" << filter << "-map" << "[out]" << "-an" << "-r" << fps << "-c:v" << "ffv1" << path;
+            issue = run(tools.ffmpeg, args, "Compositing  /  " + label);
+            if (!issue.isEmpty())
+                return issue;
+            QFile::remove(work.filePath(processed));
+            use_composite(path);
         }
         QStringList encode = ffmpeg_options;
         const QString result = "result." + settings.container;

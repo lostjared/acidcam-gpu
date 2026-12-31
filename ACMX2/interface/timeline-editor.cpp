@@ -86,7 +86,7 @@ namespace acmxvk::timeline {
                     setFixedHeight(31);
                     setMouseTracking(true);
                     setObjectName("timelineRuler");
-                    setToolTip("Shift-drag to select a range for Random FX. Click to clear the range.");
+                    setToolTip("Shift-drag to select a range for adjustments or Random FX. Click to clear the range.");
                 }
                 void paintEvent(QPaintEvent *event) override { tracks.paint_ruler(event); }
                 void mousePressEvent(QMouseEvent *event) override { tracks.mousePressEvent(event); }
@@ -105,6 +105,7 @@ namespace acmxvk::timeline {
             static constexpr int audio_height = 64;
             static constexpr int extra_top = audio_top + audio_height;
             static constexpr int extra_height = 52;
+            static constexpr int adjustment_row = 36;
             int head = 0;
             int selected = -1;
             int range_first = 0;
@@ -114,6 +115,8 @@ namespace acmxvk::timeline {
             std::function<void(int, int)> move_clip;
             std::function<void(int, int, int)> move_video;
             std::function<void(int)> edit_video;
+            std::function<void(int)> edit_adjustment;
+            std::function<void(int, int)> move_adjustment;
             std::function<void(int, int, int)> move_audio;
             std::function<void(int)> edit_audio;
             std::function<void(int)> edit_join;
@@ -125,7 +128,8 @@ namespace acmxvk::timeline {
                 setToolTip("Drag the ruler or audio waveform to scrub. Drag a video clip onto another clip to move it.");
             }
 
-            int video_height() const { return project.video_clips.isEmpty() ? 0 : 2 * extra_height; }
+            int adjustment_height() const { return int(project.adjustments.size()) * adjustment_row; }
+            int video_height() const { return adjustment_height() + (project.video_clips.isEmpty() ? 0 : 2 * extra_height); }
 
             void fit(int width, int zoom) {
                 scale = double(std::max(1, width - 10)) * zoom / (100.0 * std::max(1, project.frames()));
@@ -142,6 +146,7 @@ namespace acmxvk::timeline {
             int target = -1;
             int audio_drag = -1;
             int video_drag = -1;
+            int adjustment_drag = -1;
             int grab_offset = 0;
             int drop_frame = 0;
             int drop_lane = 2;
@@ -151,7 +156,13 @@ namespace acmxvk::timeline {
                 ruler->update();
                 update();
             }
-            int video_lane(int y) const { return y >= 31 && y < 31 + video_height() ? 3 - (y - 31) / extra_height : -1; }
+            int adjustment_at(int y) const {
+                return y >= 31 && y < 31 + adjustment_height() ? int(project.adjustments.size()) - 1 - (y - 31) / adjustment_row : -1;
+            }
+            int video_lane(int y) const {
+                const int top = 31 + adjustment_height();
+                return y >= top && y < 31 + video_height() ? 3 - (y - top) / extra_height : -1;
+            }
             int video_at(int pos, int lane) const {
                 if (lane >= 2)
                     for (int i = 0; i < project.video_clips.size(); ++i) {
@@ -196,6 +207,12 @@ namespace acmxvk::timeline {
                 }
                 range_first = range_end = 0;
                 ruler->update();
+                const int layer = adjustment_at(event->pos().y());
+                if (layer >= 0 && project.adjustments[layer].overlaps(pos, pos + 1)) {
+                    adjustment_drag = layer;
+                    drop_frame = project.adjustments[layer].effects.in;
+                    grab_offset = pos - drop_frame;
+                }
                 video_drag = video_at(pos, video_lane(event->pos().y()));
                 if (video_drag >= 0) {
                     drop_frame = project.video_clips[video_drag].start;
@@ -218,6 +235,12 @@ namespace acmxvk::timeline {
                 const int lane = lane_at(y);
                 const int pos = frame(event->pos().x());
                 const int video = video_lane(event->pos().y());
+                const int layer = adjustment_at(event->pos().y());
+                if (layer >= 0 && event->button() == Qt::LeftButton) {
+                    adjustment_drag = -1;
+                    edit_adjustment(layer);
+                    return;
+                }
                 if (video >= 2 && event->button() == Qt::LeftButton) {
                     video_drag = -1;
                     edit_video(video_at(pos, video));
@@ -243,7 +266,10 @@ namespace acmxvk::timeline {
                 if (event->buttons() & Qt::LeftButton) {
                     if (range_anchor >= 0)
                         mark_range(pos);
-                    else if (video_drag >= 0 && video_drag < project.video_clips.size()) {
+                    else if (adjustment_drag >= 0 && adjustment_drag < project.adjustments.size()) {
+                        drop_frame = qBound(0, pos - grab_offset, 86400 * project.fps - project.adjustments[adjustment_drag].effects.frames());
+                        update();
+                    } else if (video_drag >= 0 && video_drag < project.video_clips.size()) {
                         drop_frame = std::max(0, pos - grab_offset);
                         if (video >= 2)
                             drop_lane = video;
@@ -267,7 +293,10 @@ namespace acmxvk::timeline {
                     const int i = project.at(pos);
                     if (i >= 0) {
                         const auto &c = project.clips[i];
-                        if (video >= 2) {
+                        const int layer = adjustment_at(event->pos().y());
+                        if (layer >= 0) {
+                            setToolTip(effects(project.adjustments[layer].effects) + "\nDrag to move. Double-click to edit the adjustment.");
+                        } else if (video >= 2) {
                             const int index = video_at(pos, video);
                             setToolTip(index < 0 ? "Double-click to open Video tracks." : basename(project.media[project.video_clips[index].source].path) + "\nDrag to move. Double-click to trim or blend.");
                         } else if (y >= extra_top) {
@@ -294,6 +323,9 @@ namespace acmxvk::timeline {
                     seek(range_first);
                     return;
                 }
+                if (adjustment_drag >= 0 && adjustment_drag < project.adjustments.size())
+                    move_adjustment(adjustment_drag, drop_frame);
+                adjustment_drag = -1;
                 if (video_drag >= 0 && video_drag < project.video_clips.size())
                     move_video(video_drag, drop_frame, drop_lane);
                 video_drag = -1;
@@ -475,12 +507,32 @@ namespace acmxvk::timeline {
             }
 
             void draw_video(QPainter &p, const QRect &area) {
-                if (!video_height())
+                const int end = project.frames();
+                for (int i = 0; i < project.adjustments.size(); ++i) {
+                    const int y = 31 + adjustment_height() - (i + 1) * adjustment_row;
+                    const auto &layer = project.adjustments[i];
+                    const auto &c = layer.effects;
+                    p.fillRect(0, y, width(), adjustment_row - 4, QColor("#221d31"));
+                    if (c.in >= end)
+                        continue;
+                    const int x = qRound(c.in * scale);
+                    const int w = std::max(1, qRound(std::min(end, c.out) * scale) - x - 2);
+                    const QRect box(x, y, w, adjustment_row - 4);
+                    p.fillRect(box, layer.active() ? QColor("#784975") : QColor("#383d45"));
+                    p.setPen(Qt::white);
+                    const auto label = (layer.enabled ? QString::number(layer.opacity) + "%   " : "Off   ") + effects(c);
+                    if (w > 14)
+                        p.drawText(box.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, p.fontMetrics().elidedText(label, Qt::ElideRight, w - 12));
+                    if (adjustment_drag == i) {
+                        p.setPen(QPen(QColor("#ffd36b"), 2));
+                        p.drawRect(qRound(drop_frame * scale), y, qRound(c.frames() * scale), adjustment_row - 4);
+                    }
+                }
+                if (project.video_clips.isEmpty())
                     return;
-                const auto top = [](int lane) { return 31 + (3 - lane) * extra_height; };
+                const auto top = [this](int lane) { return 31 + adjustment_height() + (3 - lane) * extra_height; };
                 for (int lane : {2, 3})
                     p.fillRect(0, top(lane), width(), extra_height - 4, QColor("#1b2331"));
-                const int end = project.frames();
                 for (const auto &c : project.video_clips) {
                     if (c.start >= end)
                         continue;
@@ -661,6 +713,8 @@ namespace acmxvk::timeline {
             Tracks *tracks = new Tracks(project);
             LaneScroll *scroll = new LaneScroll;
             QLabel *video_labels[2] = {new QLabel("V3"), new QLabel("V2")};
+            QVBoxLayout *adjustment_labels = new QVBoxLayout;
+            QPushButton *adjustments = nullptr;
             QLabel *audio_labels[2] = {new QLabel("A2"), new QLabel("A3")};
             QWidget *gutter = new QWidget;
             QWidget *headers = new QWidget(gutter);
@@ -880,6 +934,38 @@ namespace acmxvk::timeline {
             auto *track_buttons = row(left);
             button(track_buttons, "Video tracks...", [this] { tracks->edit_video(-1); });
             button(track_buttons, "Audio tracks...", [this] { tracks->edit_audio(-1); });
+            tracks->edit_adjustment = [this](int selected) {
+                stop_monitor();
+                Project edited = project;
+                bool preview = false;
+                int frame = state.frame;
+                if (!edit_adjustments(this, edited, shaders, tools, selected, frame, tracks->range_first, tracks->range_end, preview))
+                    return;
+                if (edited.json(QDir::currentPath()) != project.json(QDir::currentPath())) {
+                    snapshot();
+                    project = edited;
+                    state.frame = frame;
+                    refresh();
+                    scroll->verticalScrollBar()->setValue(0);
+                    status->setText("Drag adjustment layers to move them. Double-click to edit. Preview effects shows the composite.");
+                } else if (preview && frame != state.frame) {
+                    select(frame);
+                }
+                if (preview)
+                    request_preview(PreviewMode::FromPlayhead);
+            };
+            tracks->move_adjustment = [this](int index, int start) {
+                if (project.adjustments.at(index).effects.in == start)
+                    return;
+                snapshot();
+                auto &c = project.adjustments[index].effects;
+                c.out = start + c.frames();
+                c.in = start;
+                state.frame = start;
+                refresh();
+            };
+            adjustments = button(left, "Adjustment layers...", [this] { tracks->edit_adjustment(-1); });
+            adjustments->setToolTip("Apply effects over multiple tracks and clips. Shift-drag the ruler to set a range.");
             tracks->move_video = [this](int index, int start, int lane) {
                 Project edited = project;
                 auto &clip = edited.video_clips[index];
@@ -1276,6 +1362,8 @@ namespace acmxvk::timeline {
             time_header->setAlignment(Qt::AlignCenter);
             time_header->setStyleSheet("background:#141820;");
             labels->addSpacing(31);
+            adjustment_labels->setSpacing(0);
+            labels->addLayout(adjustment_labels);
             for (auto *label : video_labels) {
                 label->setFixedHeight(Tracks::extra_height);
                 label->setAlignment(Qt::AlignCenter);
@@ -1473,8 +1561,19 @@ namespace acmxvk::timeline {
         void Editor::layout_tracks(bool reveal) {
             auto *automation = tracks->automation;
             const bool show_audio = !project.audio_clips.isEmpty();
+            while (adjustment_labels->count() > project.adjustments.size()) {
+                auto *item = adjustment_labels->takeAt(0);
+                delete item->widget();
+                delete item;
+            }
+            while (adjustment_labels->count() < project.adjustments.size()) {
+                auto *label = new QLabel(QString("FX%1").arg(adjustment_labels->count() + 1));
+                label->setAlignment(Qt::AlignCenter);
+                label->setFixedHeight(Tracks::adjustment_row);
+                adjustment_labels->insertWidget(0, label);
+            }
             for (auto *label : video_labels)
-                label->setVisible(tracks->video_height() > 0);
+                label->setVisible(!project.video_clips.isEmpty());
             for (auto *label : audio_labels)
                 label->setVisible(show_audio);
             const int top = Tracks::extra_top + tracks->video_height() + (show_audio ? 2 * Tracks::extra_height : 0);
@@ -1503,6 +1602,7 @@ namespace acmxvk::timeline {
                 project.peak_markers = false;
             beats->setEnabled(!project.clips.isEmpty());
             random_fx->setEnabled(!project.clips.isEmpty());
+            adjustments->setEnabled(!project.clips.isEmpty());
             transitions->setEnabled(project.clips.size() >= 2);
             beats->setText(markers.isEmpty() ? "Beats..." : QString(project.peak_markers ? "Beats (%1 peaks)..." : "Beats (%1)...").arg(markers.size()));
             previous_marker->setVisible(!markers.isEmpty());

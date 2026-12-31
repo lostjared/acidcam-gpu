@@ -121,6 +121,16 @@ namespace acmxvk::timeline {
     QStringList pixel_formats(const QString &encoder);
     QStringList encoder_parameters();
 
+    // Adjustment effects use project-frame in/out points. Their input is the
+    // composite below them, so the clip's source and transition are unused.
+    struct Adjustment {
+        Clip effects;
+        int opacity = 100;
+        bool enabled = true;
+        bool active() const { return enabled && opacity > 0 && effects.processed(); }
+        bool overlaps(int first, int end) const { return effects.in < end && effects.out > first; }
+    };
+
     struct VideoClip {
         int source = 0;
         int lane = 2;
@@ -185,6 +195,9 @@ namespace acmxvk::timeline {
         // V2 and V3 stay anchored to project time, like A2 and A3.
         QVector<VideoClip> video_clips;
         std::array<VideoTrack, 2> video_tracks;
+        QVector<Adjustment> adjustments; // Bottom to top.
+        QString validate_adjustments() const;
+        QVector<Adjustment> active_adjustments() const;
         bool has_video_tracks() const;
         QString validate_video() const;
         QString read_video(const QJsonObject &object);

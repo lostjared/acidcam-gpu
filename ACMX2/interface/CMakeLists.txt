@@ -186,6 +186,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline-thumbnails.cpp
     timeline-video.cpp
     timeline-video-dialog.cpp
+    timeline-adjustments-dialog.cpp
     timeline-audio.cpp
     timeline-audio-dialog.cpp
     timeline-beats.cpp

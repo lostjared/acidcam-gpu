@@ -198,6 +198,77 @@ static bool write_video(const QString &path) {
     return true;
 }
 
+static bool test_adjustments() {
+    QTemporaryDir temp;
+    const auto path = temp.filePath("base.y4m");
+    if (!write_video(path))
+        return false;
+    Project p;
+    p.library = temp.path();
+    p.media.append(Media{path, 0.2, false, QSize(16, 16)});
+    p.clips = {Clip{0, 0, 6}, Clip{0, 0, 6}};
+    p.video_clips = {{0, 2, 4, 0, 5}};
+    Adjustment bottom;
+    bottom.effects = Clip{0, 2, 10};
+    bottom.effects.shaders << "a.frag.spv" << "b.comp.spv";
+    bottom.effects.animation.curves["strength"] = {{0, 0}, {7, 1}};
+    bottom.effects.history = true;
+    bottom.opacity = 75;
+    Adjustment top;
+    top.effects = Clip{0, 7, 14};
+    top.effects.dnn = "onnx";
+    top.effects.model = temp.filePath("model.yaml");
+    p.adjustments = {bottom, top};
+    const auto saved = p.json(temp.path());
+    if (saved["version"].toInt() != 10 || !p.validate_adjustments().isEmpty() || p.frames() != 12)
+        return false;
+    Project loaded;
+    const auto reload = [&](const Project &edit) {
+        QFile file(temp.filePath("adjustments.acmxtimeline"));
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        file.write(QJsonDocument(edit.json(temp.path())).toJson());
+        file.close();
+        return load(file.fileName(), loaded).isEmpty();
+    };
+    if (!reload(p) || loaded.json(temp.path()) != saved || loaded.adjustments[1].effects.model != top.effects.model)
+        return false;
+    const auto job = preview_job(p, 6);
+    const auto active = job.active_adjustments();
+    if (active.size() != 2 || active[0].effects.in != 6 || active[0].effects.frames() != 4 || active[1].effects.out != 12 ||
+        active[0].effects.initial_time != 4.0 / p.fps || active[0].effects.animation.curves.value("strength").value(0) != 4.0 / 7)
+        return false;
+    if (!p.range(0, 2).adjustments.isEmpty() || p.range(10, 2).adjustments.size() != 1)
+        return false;
+    PreviewCache cache;
+    cache.begin(job, {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    p.adjustments.swapItemsAt(0, 1);
+    if (cache.active.matches(p, {}))
+        return false;
+    p.adjustments.swapItemsAt(0, 1);
+    QFile shader(temp.filePath("b.comp.spv"));
+    if (!shader.open(QIODevice::WriteOnly) || shader.write("shader") != 6)
+        return false;
+    shader.close();
+    if (cache.active.matches(p, {}))
+        return false;
+    p.adjustments[0].enabled = false;
+    p.adjustments[1].opacity = 0;
+    if (!p.active_adjustments().isEmpty() || !preview_job(p, 0).adjustments.isEmpty() || !reload(p))
+        return false;
+    if (!loaded.change_fps(60) || loaded.adjustments[0].effects.in != 4 || loaded.adjustments[0].effects.out != 20 ||
+        loaded.adjustments[0].effects.animation.curves.value("strength").lastKey() != 14)
+        return false;
+    p.adjustments[1].opacity = 101;
+    if (reload(p))
+        return false;
+    p.adjustments[1].opacity = 100;
+    p.adjustments[1].effects.out = 7;
+    return !reload(p);
+}
+
 static bool test_video_tracks() {
     QTemporaryDir temp;
     Project p;
@@ -811,6 +882,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_adjustments())
+        return 48;
     if (!test_video_tracks())
         return 47;
     if (!test_random_effects())

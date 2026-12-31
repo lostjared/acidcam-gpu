@@ -15,6 +15,9 @@ namespace acmxvk::timeline {
     bool edit_transition(QWidget *parent, const Project &project, int &index, Transition &result, bool &preview);
     bool edit_effect_presets(QWidget *parent, Project &project, int index, const Tools &tools);
     bool edit_keyframes(QWidget *parent, const Project &project, int index, int frame, Keyframes &result);
+    bool edit_effect_keys(QWidget *parent, const Project &project, const Clip &clip, int start, int frame, const QString &title, Keyframes &result);
+    bool edit_adjustments(QWidget *parent, Project &project, const QStringList &shaders, const Tools &tools, int selected,
+                          int &frame, int first, int end, bool &preview);
     bool edit_beats(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log);
     bool edit_audio_tracks(QWidget *parent, Project &project, int frame, int selected);
     bool edit_video_tracks(QWidget *parent, Project &project, int frame, int selected, int source, bool &preview);

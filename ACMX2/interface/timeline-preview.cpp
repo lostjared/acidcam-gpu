@@ -51,7 +51,7 @@ namespace acmxvk::timeline {
         if (job.reactivity.external())
             include(job.reactivity.file);
         const QDir library(job.library);
-        for (const auto &clip : job.clips) {
+        const auto include_effects = [&](const Clip &clip) {
             if (clip.has_shaders()) {
                 include(acmx2::shader_manifest_path(job.library));
                 for (const auto &shader : clip.shaders)
@@ -84,7 +84,11 @@ namespace acmxvk::timeline {
                     }
                 }
             }
-        }
+        };
+        for (const auto &clip : job.clips)
+            include_effects(clip);
+        for (const auto &layer : job.adjustments)
+            include_effects(layer.effects);
         auto key = job.json(QDir::currentPath());
         // A preview starting in an overlap can have two running shader clocks.
         QJsonArray clocks;

@@ -3,14 +3,16 @@
 
 namespace acmxvk::timeline {
     bool edit_keyframes(QWidget *parent, const Project &project, int index, int frame, Keyframes &result) {
-        const auto &clip = project.clips[index];
+        return edit_effect_keys(parent, project, project.clips[index], project.start(index), frame, QString("Clip %1").arg(index + 1), result);
+    }
+
+    bool edit_effect_keys(QWidget *parent, const Project &project, const Clip &clip, int start, int frame, const QString &title, Keyframes &result) {
         Keyframes edit = clip.animation;
-        const int start = project.start(index);
         QString error;
         const auto params = keyframe_parameters(project, clip, error);
 
         QDialog dialog(parent);
-        dialog.setWindowTitle(QString("Clip %1  /  Keyframes").arg(index + 1));
+        dialog.setWindowTitle(title + "  /  Keyframes");
         dialog.resize(720, 460);
         dialog.setStyleSheet("QDoubleSpinBox {color:#eef3fa; background:#11161d; border:1px solid #405067; padding:4px;}"
                             "QListWidget::item:selected {background:#245681; color:white;} QLabel#heading {font-size:15px; font-weight:bold;}");
