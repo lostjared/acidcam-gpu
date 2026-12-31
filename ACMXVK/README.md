@@ -185,9 +185,31 @@ selected copy after confirmation.
 
 Saving or deliberately discarding your edits clears the active recovery
 copy. Autosaves reference the original media files. If a file is missing,
-the editor keeps the copy so you can restore the media and try again.
+you can relink it during recovery or cancel and try again later.
 Changes since the last completed autosave and undo history are not
 recovered.
+
+### Missing media and relinking
+
+**Relink media** opens when a timeline, recovery copy or recorded
+performance needs a missing file. You can also choose **Relink media...**
+in the media bin to replace an existing source.
+
+1. Choose **Search folder...** to look for matching filenames in a folder
+   and its subfolders. Review each proposal by selecting its row. A name
+   match alone cannot verify that the contents are identical.
+2. For renamed files or duplicate names, double-click the row or choose
+   **Locate...**. Choose **Locate library...** for a compiled shader folder.
+   **Reset path** clears the proposal for the selected row.
+3. Choose **Apply** and then **Save** or **Save as** to keep the new paths.
+   A replacement updates every reference to that source. In an open edit,
+   **Undo** restores the previous paths in one step.
+
+Video and audio clips need a usable stream long enough for all their
+trims, including clips on upper tracks. You can continue editing with
+unresolved model files, effect libraries or external reactivity audio
+and reconnect them before rendering. A recorded performance needs its
+shader library during import.
 
 ### Trimming and snapping
 

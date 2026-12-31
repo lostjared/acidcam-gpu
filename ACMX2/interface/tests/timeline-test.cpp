@@ -2,6 +2,7 @@
 #include "timeline-preview.hpp"
 #include "timeline-random.hpp"
 #include "timeline-recovery.hpp"
+#include "timeline-relink.hpp"
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
@@ -186,17 +187,81 @@ static bool test_keyframes() {
 }
 
 // A tiny uncompressed source lets the real project loader probe edits.
-static bool write_video(const QString &path) {
+static bool write_video(const QString &path, int frames = 6) {
     QFile source(path);
     if (!source.open(QIODevice::WriteOnly))
         return false;
     source.write("YUV4MPEG2 W16 H16 F30:1 Ip A1:1 C420jpeg\n");
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < frames; ++i) {
         source.write("FRAME\n");
         source.write(QByteArray(384, '\0'));
     }
     source.close();
     return true;
+}
+
+static bool test_relink() {
+    QTemporaryDir temp;
+    const auto moved = temp.filePath("new folder");
+    const auto missing = temp.filePath("gone/input.y4m");
+    const auto found = moved + "/input.y4m";
+    const auto renamed = moved + "/renamed.y4m";
+    const auto shorter = moved + "/short.y4m";
+    if (!QDir().mkpath(moved + "/other") || !write_video(found) || !write_video(renamed) || !write_video(shorter, 4))
+        return false;
+    Project p;
+    p.media = {{missing, 0.2, false, {16, 16}}};
+    p.clips = {{0, 0, 3}, {0, 2, 4}};
+    p.video_clips = {{0, 3, 0, 2, 6, {"ellipse", 0, 0, 500, 500}}};
+    p.clips[0].animation.curves["strength"] = {{0, 0}, {2, 1}};
+    p.beat_markers = {1, 3};
+    const auto model = temp.filePath("gone/edge.onnx");
+    const auto replacement = moved + "/edge.onnx";
+    QFile file(replacement);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.close();
+    p.clips[0].dnn = "edge";
+    p.clips[0].model = model;
+    p.adjustments = {{p.clips[0]}};
+    const auto original = p.json(temp.path());
+    QFile saved(temp.filePath("edit.acmxtimeline"));
+    if (!saved.open(QIODevice::WriteOnly) || saved.write(QJsonDocument(original).toJson()) < 0)
+        return false;
+    saved.close();
+    Project loaded;
+    loaded.fps = 24;
+    if (load(saved.fileName(), loaded).isEmpty() || loaded.fps != 24)
+        return false;
+    if (load(saved.fileName(), loaded, [&](MediaLinks &links) {
+            links.choose(missing, shorter);
+            return true;
+        }).isEmpty() || loaded.fps != 24)
+        return false;
+    if (load(saved.fileName(), loaded, [&](MediaLinks &links) {
+            links.choose(missing, renamed);
+            return false;
+        }).isEmpty() || loaded.fps != 24)
+        return false;
+    const auto search = [&](MediaLinks &links) {
+        return links.entries().size() == 2 && links.search(moved, false) == 2 && !links.has_issues();
+    };
+    if (!load(saved.fileName(), loaded, search).isEmpty() || p.json(temp.path()) != original)
+        return false;
+    p.media[0].path = found;
+    p.adjustments[0].effects.model = p.clips[0].model = replacement;
+    if (loaded.json(temp.path()) != p.json(temp.path()) || !write_video(moved + "/other/input.y4m"))
+        return false;
+    // Duplicate names must stay unresolved until the user chooses a path.
+    if (!load(saved.fileName(), loaded, [&](MediaLinks &links) {
+            if (links.search(moved, false) != 1 || links.blocking_issue().isEmpty())
+                return false;
+            links.choose(missing, renamed);
+            return true;
+        }).isEmpty())
+        return false;
+    p.media[0].path = renamed;
+    return loaded.json(temp.path()) == p.json(temp.path());
 }
 
 static bool test_recovery() {
@@ -244,6 +309,11 @@ static bool test_recovery() {
     p.media[0].path = temp.filePath("missing.y4m");
     if (!draft.write(p, 0, {}).isEmpty() || draft.restore(restored, frame, source).isEmpty() ||
         frame != 4 || source != original || restored.media.first().path != path || !QFileInfo::exists(draft.path))
+        return false;
+    if (!draft.restore(restored, frame, source, [&](MediaLinks &links) {
+            links.choose(p.media.first().path, path);
+            return true;
+        }).isEmpty() || restored.media.first().path != path || frame != 0)
         return false;
     if (!draft.write(Project{}, 55, {}).isEmpty() || !draft.restore(restored, frame, source).isEmpty() ||
         frame != 0 || !source.isEmpty() || !restored.clips.isEmpty())
@@ -368,6 +438,20 @@ static bool test_performance() {
     project.close();
     Project restored;
     if (!load(project.fileName(), restored).isEmpty() || restored.json(temp.path()) != saved)
+        return false;
+    if (!take.open(QIODevice::WriteOnly | QIODevice::Truncate) || !write_video(temp.filePath("short.y4m"), 4))
+        return false;
+    take.write(R"({"format":"acmxvk-performance","version":1,"fps":30,"library":"moved","video":"lost.y4m","history":true})");
+    take.write("\n" + events);
+    take.close();
+    const auto replace_source = [&](const QString &name) {
+        return import_performance(take.fileName(), restored, notice, [&](MediaLinks &links) {
+            links.choose(temp.filePath("moved"), temp.path());
+            links.choose(temp.filePath("lost.y4m"), temp.filePath(name));
+            return true;
+        });
+    };
+    if (replace_source("short.y4m").isEmpty() || !replace_source("source.y4m").isEmpty() || restored.json(temp.path()) != saved)
         return false;
     if (read(events + "{\"frame\":1}\n") || read("{\"frame\":0}\n") || read(events + "bad\n") || p.json(temp.path()) != saved)
         return false;
@@ -992,6 +1076,16 @@ static bool test_audio_tracks() {
     Project copy;
     if (!load(file.fileName(), copy).isEmpty() || saved != copy.json(temp.path()) || copy.reactivity.lane() != 3)
         return false;
+    auto moved = copy;
+    moved.reactivity.source = "file";
+    moved.reactivity.file = temp.filePath("missing.wav");
+    for (auto &clip : moved.audio_clips)
+        clip.path = moved.reactivity.file;
+    MediaLinks audio(moved);
+    audio.choose(moved.reactivity.file, wav.fileName());
+    if (audio.entries().size() != 1 || !audio.apply(moved).isEmpty() || moved.reactivity.file != wav.fileName() ||
+        moved.audio_clips[0].path != wav.fileName() || moved.audio_clips[1].path != wav.fileName() || moved.audio_clips[1].fade_in != 3)
+        return false;
     copy.media.append(Media{"no-sound.mkv", 3, false});
     copy.clips.append(Clip{0, 0, 90});
     if (copy.audible(0, 6) || !copy.audible(6, 1) || copy.audible(30, 18))
@@ -1132,6 +1226,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_relink())
+        return 53;
     if (!test_recovery())
         return 52;
     if (!test_trim())

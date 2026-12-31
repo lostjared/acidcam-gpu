@@ -93,6 +93,10 @@ namespace acmxvk::timeline {
             return;
         reader->disconnect(this);
         reader->kill();
+        // Relinking and undo can retire several readers in a single event
+        // loop turn. Let the killed FFmpeg process exit before Qt deletes it.
+        if (reader->state() != QProcess::NotRunning)
+            reader->waitForFinished(1000);
         reader->deleteLater();
         reader = nullptr;
         active.clear();

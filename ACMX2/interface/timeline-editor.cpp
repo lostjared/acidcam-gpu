@@ -5,6 +5,7 @@
 #include "timeline-playback.hpp"
 #include "timeline-preview.hpp"
 #include "timeline-recovery.hpp"
+#include "timeline-relink.hpp"
 #include "timeline-waveform.hpp"
 #include <QtConcurrent>
 #include <QtWidgets>
@@ -1097,6 +1098,27 @@ namespace acmxvk::timeline {
             left->addWidget(bin);
             button(left, "+ Add videos", [this] { add_media(QFileDialog::getOpenFileNames(this, "Add to timeline", {}, "Videos (*.mp4 *.mov *.mkv *.avi *.webm *.m4v *.mts *.mxf);;All files (*)")); });
             button(left, "Append selected again", [this] { append(bin->currentRow()); });
+            button(left, "Relink media...", [this] {
+                stop_monitor();
+                MediaLinks links(project);
+                if (links.entries().isEmpty()) {
+                    status->setText("Add media to the timeline first.");
+                    return;
+                }
+                const auto selected = project.media.value(bin->currentRow()).path;
+                if (!edit_media_links(this, links, false, selected))
+                    return;
+                Project edited = project;
+                if (const auto error = links.apply(edited); !error.isEmpty()) {
+                    QMessageBox::warning(this, "Relink media", error);
+                    return;
+                }
+                snapshot();
+                project = edited;
+                load_library();
+                refresh();
+                status->setText("Media relinked. Save the project to keep the new paths.");
+            })->setToolTip("Locate moved files or replace a source across all tracks. Undo restores the previous paths.");
             tracks->edit_audio = [this](int selected) {
                 stop_monitor();
                 Project edited = project;
@@ -2494,12 +2516,21 @@ namespace acmxvk::timeline {
             });
             State restored;
             QString source;
+            bool relinked = false;
             std::unique_ptr<Recovery> selected;
             const auto recover_copy = [&] {
                 if (!list->currentItem())
                     return;
+                relinked = false;
                 auto file = std::make_unique<Recovery>(list->currentItem()->data(Qt::UserRole).toUuid());
-                const auto issue = file->restore(restored.project, restored.frame, source);
+                bool aborted = false;
+                const auto issue = file->restore(restored.project, restored.frame, source, [&](MediaLinks &links) {
+                    aborted = !edit_media_links(&dialog, links, true);
+                    relinked = links.changed();
+                    return !aborted;
+                });
+                if (aborted)
+                    return;
                 if (!issue.isEmpty()) {
                     QMessageBox::warning(&dialog, "Cannot recover timeline", issue + "\n\nThe recovery copy has been kept.\n" + file->path);
                     return;
@@ -2523,6 +2554,8 @@ namespace acmxvk::timeline {
             refresh();
             draft_status->setText("Recovered");
             draft_status->setToolTip(draft->path);
+            if (relinked)
+                mark_dirty();
             status->setText("Recovered unsaved edits. Use Save to choose a project file.");
             console->append("Recovered " + draft->path + (source.isEmpty() ? QString() : "\nOriginal project: " + source));
             return true;
@@ -2568,7 +2601,15 @@ namespace acmxvk::timeline {
             Project edit;
             const bool take = path.endsWith(".acmxperformance", Qt::CaseInsensitive);
             QString notice;
-            const QString error = take ? import_performance(path, edit, notice) : load(path, edit);
+            bool aborted = false, relinked = false;
+            const auto resolve = [&](MediaLinks &links) {
+                aborted = !edit_media_links(this, links, true);
+                relinked = links.changed();
+                return !aborted;
+            };
+            const QString error = take ? import_performance(path, edit, notice, resolve) : load(path, edit, resolve);
+            if (aborted)
+                return;
             if (!error.isEmpty()) {
                 QMessageBox::warning(this, "Open timeline", error);
                 return;
@@ -2577,7 +2618,7 @@ namespace acmxvk::timeline {
             state = {edit, 0};
             filename = take ? QString() : path;
             dirty = false;
-            if (take)
+            if (take || relinked)
                 mark_dirty();
             undo_stack.clear();
             redo_stack.clear();
@@ -2586,7 +2627,8 @@ namespace acmxvk::timeline {
             if (take) {
                 status->setText(notice);
                 console->append(path + "\n" + notice);
-            }
+            } else if (relinked)
+                status->setText("Media relinked. Save the project to keep the new paths.");
         }
 
         void Editor::reject() {

@@ -1,10 +1,10 @@
 #include "timeline.hpp"
+#include "timeline-relink.hpp"
 #include "media-probe.hpp"
 #include "shader-manifest.hpp"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -512,7 +512,7 @@ namespace acmxvk::timeline {
         return object;
     }
 
-    QString load(const QString &path, Project &result) {
+    QString load(const QString &path, Project &result, const ResolveMedia &resolve) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             return file.errorString();
@@ -568,26 +568,12 @@ namespace acmxvk::timeline {
             const auto issue = p.validate_audio();
             if (!issue.isEmpty())
                 return issue;
-            QHash<QString, double> lengths;
-            for (auto &c : p.audio_clips) {
-                if (!lengths.contains(c.path)) {
-                    double length = 0;
-                    const auto error = check_audio_file(c.path, &length);
-                    if (!error.isEmpty())
-                        return error;
-                    lengths.insert(c.path, length);
-                }
-                c.seconds = lengths[c.path];
-                if (c.out > std::max(1, qRound(c.seconds * p.fps)))
-                    return "Trim exceeds available audio in " + c.path;
-            }
         }
         for (const auto &entry : obj["media"].toArray()) {
-            Media m;
-            const QString error = read_media(file_path(base, entry.toString()), m);
-            if (!error.isEmpty())
-                return error;
-            p.media.append(m);
+            const auto source = file_path(base, entry.toString());
+            if (source.isEmpty())
+                return "Invalid media path.";
+            p.media.append(Media{source});
         }
         if (version >= 9) {
             const auto error = p.read_video(obj);
@@ -622,7 +608,7 @@ namespace acmxvk::timeline {
             c.source = edit["source"].toInt(-1);
             c.in = edit["in"].toInt(-1);
             c.out = edit["out"].toInt(-1);
-            if (c.source < 0 || c.source >= p.media.size() || c.in < 0 || c.out <= c.in || c.out > p.source_frames(c.source))
+            if (c.source < 0 || c.source >= p.media.size() || c.in < 0 || c.out <= c.in || c.out > 86400 * p.fps)
                 return QString("Invalid or unavailable source range for clip %1.").arg(p.clips.size() + 1);
             if (version >= 7 && edit.contains("transition")) {
                 const auto t = edit["transition"].toObject();
@@ -656,6 +642,10 @@ namespace acmxvk::timeline {
                 p.beat_markers.append(frame);
             }
         }
+        // Resolve paths only after collecting every source range, including
+        // overlays. The caller's current edit stays intact on failure.
+        if (const auto issue = resolve_media(p, resolve); !issue.isEmpty())
+            return issue;
         result = p;
         return {};
     }

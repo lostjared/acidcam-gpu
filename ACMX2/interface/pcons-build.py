@@ -142,6 +142,8 @@ app = project.QtProgram(
         "timeline-mask.cpp",
         "timeline-trim.cpp",
         "timeline-recovery.cpp",
+        "timeline-relink.cpp",
+        "timeline-relink-dialog.cpp",
         "timeline-mask-dialog.cpp",
         "timeline-video-dialog.cpp",
         "timeline-adjustments-dialog.cpp",

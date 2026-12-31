@@ -20,7 +20,7 @@ namespace acmxvk::timeline {
         static QList<RecoveryInfo> pending(const QString &folder = directory());
         bool locked() const { return lock.isLocked(); }
         QString write(const Project &project, int frame, const QString &source) const;
-        QString restore(Project &project, int &frame, QString &source) const;
+        QString restore(Project &project, int &frame, QString &source, const ResolveMedia &resolve = {}) const;
         QString discard();
         const QString path;
 

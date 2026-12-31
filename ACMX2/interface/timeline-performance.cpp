@@ -1,4 +1,5 @@
 #include "timeline.hpp"
+#include "timeline-relink.hpp"
 #include "shader-manifest.hpp"
 #include <QDir>
 #include <QFile>
@@ -38,7 +39,7 @@ namespace acmxvk::timeline {
         }
     }
 
-    QString import_performance(const QString &path, Project &result, QString &notice) {
+    QString import_performance(const QString &path, Project &result, QString &notice, const ResolveMedia &resolve) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             return file.errorString();
@@ -50,12 +51,11 @@ namespace acmxvk::timeline {
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         p.fps = project_rate(rate);
-        Media media;
-        const auto issue = read_media(base.absoluteFilePath(header["video"].toString()), media);
-        if (!issue.isEmpty())
-            return issue;
-        p.media.append(media);
-        p.library = base.absoluteFilePath(header["library"].toString());
+        if (header["video"].toString().isEmpty() || header["library"].toString().isEmpty())
+            return "The performance is missing its video or shader library path.";
+        const auto video = QDir::cleanPath(base.absoluteFilePath(header["video"].toString()));
+        p.media.append(Media{video});
+        p.library = QDir::cleanPath(base.absoluteFilePath(header["library"].toString()));
         auto &fx = p.processing;
         fx.flip = header["flip"].toBool();
         fx.rotation = header["rotation"].toInt();
@@ -63,12 +63,6 @@ namespace acmxvk::timeline {
         fx.delay = header["delay"].toInt(1);
         if (const auto error = fx.validate(); !error.isEmpty())
             return error;
-        auto size = media.size;
-        if (fx.rotation == 90 || fx.rotation == 270)
-            size.transpose();
-        if (size.width() > 8192 || size.height() > 8192)
-            size.scale(QSize(8192, 8192), Qt::KeepAspectRatio);
-        p.size = QSize(std::max(16, size.width() & ~1), std::max(16, size.height() & ~1));
         auto &audio = p.reactivity;
         if (header["source_audio"].toBool())
             audio.source = "video";
@@ -81,6 +75,15 @@ namespace acmxvk::timeline {
         audio.sensitivity = std::clamp(header["sensitivity"].toDouble(1), 0.1, 5.0);
         audio.buffers = std::clamp(header["buffers"].toInt(), 0, 64);
         audio.warm_rate = std::clamp(header["warm_rate"].toDouble(), 0.0, 1000.0);
+
+        if (const auto issue = resolve_media(p, resolve, true); !issue.isEmpty())
+            return issue;
+        auto size = p.media.first().size;
+        if (fx.rotation == 90 || fx.rotation == 270)
+            size.transpose();
+        if (size.width() > 8192 || size.height() > 8192)
+            size.scale(QSize(8192, 8192), Qt::KeepAspectRatio);
+        p.size = QSize(std::max(16, size.width() & ~1), std::max(16, size.height() & ~1));
 
         QString error;
         QStringList names;
@@ -170,6 +173,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         if (pending_frame < 0)
             return "No video frames were recorded.";
+        if (p.media.first().path != video && qRound((previous + 1) * double(p.fps) / rate) > length)
+            return "The replacement video is shorter than the recorded performance.";
         if (const auto problem = apply(pending, pending_frame); !problem.isEmpty())
             return problem;
         p.clips.last().out = qBound(pending_frame + 1, qRound((previous + 1) * double(p.fps) / rate), length);

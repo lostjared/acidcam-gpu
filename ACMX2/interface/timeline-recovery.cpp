@@ -66,13 +66,13 @@ namespace acmxvk::timeline {
         return {};
     }
 
-    QString Recovery::restore(Project &project, int &frame, QString &source) const {
+    QString Recovery::restore(Project &project, int &frame, QString &source, const ResolveMedia &resolve) const {
         if (!locked())
             return "This recovery copy is already in use or unavailable.";
         const auto info = metadata();
         if (!info.value("frame").isDouble() || !info.value("source").isString())
             return "The timeline recovery file is incomplete or unreadable.";
-        if (const auto error = load(path, project); !error.isEmpty())
+        if (const auto error = load(path, project, resolve); !error.isEmpty())
             return error;
         frame = qBound(0, info.value("frame").toInt(), qMax(0, project.frames() - 1));
         source = info.value("source").toString();

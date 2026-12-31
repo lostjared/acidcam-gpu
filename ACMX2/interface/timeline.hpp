@@ -302,8 +302,10 @@ namespace acmxvk::timeline {
     QString check_audio_file(const QString &path, double *seconds = nullptr);
     QStringList mix_audio(const Project &project, int first, int count, int analysis_lane = 0);
     QString audio_filter(int skip, int length, int fps);
-    QString load(const QString &path, Project &result);
-    QString import_performance(const QString &path, Project &result, QString &notice);
+    class MediaLinks;
+    using ResolveMedia = std::function<bool(MediaLinks &)>;
+    QString load(const QString &path, Project &result, const ResolveMedia &resolve = {});
+    QString import_performance(const QString &path, Project &result, QString &notice, const ResolveMedia &resolve = {});
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});
     using Progress = std::function<void(int, int, const QString &)>;
     using ToolLog = std::function<void(const QString &)>;

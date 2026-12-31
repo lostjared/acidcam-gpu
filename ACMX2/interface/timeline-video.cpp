@@ -14,19 +14,21 @@ namespace acmxvk::timeline {
         });
     }
 
-    QString Project::validate_video() const {
+    static QString validate_tracks(const Project &project, bool check_duration) {
+        const auto &video_tracks = project.video_tracks;
+        const auto &media = project.media;
         for (const auto &track : video_tracks)
             if (track.opacity < 0 || track.opacity > 100 || !blend_modes().contains(track.blend))
                 return "Invalid video track opacity or blend mode.";
-        auto sorted = video_clips;
+        auto sorted = project.video_clips;
         std::sort(sorted.begin(), sorted.end(), [](const VideoClip &a, const VideoClip &b) { return a.start < b.start; });
         int ends[2] = {};
-        const int limit = 86400 * fps;
+        const int limit = 86400 * project.fps;
         for (const auto &c : sorted) {
             if (!c.mask.valid())
                 return "Invalid video mask.";
             if (c.lane < 2 || c.lane > 3 || c.source < 0 || c.source >= media.size() || c.start < 0 || c.start >= limit ||
-                c.in < 0 || c.out <= c.in || c.out > source_frames(c.source) || c.end() > limit)
+                c.in < 0 || c.out <= c.in || c.out > limit || c.end() > limit || (check_duration && c.out > project.source_frames(c.source)))
                 return "Invalid video track, media source, position or trim.";
             if (c.start < ends[c.lane - 2])
                 return QString("Clips overlap on V%1. Change the start frame, trim the clip or use the other track.").arg(c.lane);
@@ -34,6 +36,8 @@ namespace acmxvk::timeline {
         }
         return {};
     }
+
+    QString Project::validate_video() const { return validate_tracks(*this, true); }
 
     void Project::write_video(QJsonObject &object) const {
         QJsonArray tracks, layers;
@@ -70,7 +74,9 @@ namespace acmxvk::timeline {
             clip.source_alpha = c["source_alpha"].toBool();
             video_clips.append(clip);
         }
-        return validate_video();
+        // Validate the structure now. The loader checks source durations
+        // again once all missing files have been located.
+        return validate_tracks(*this, false);
     }
 
     QVector<VideoClip> Project::visible_video() const {
