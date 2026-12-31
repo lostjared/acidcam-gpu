@@ -2,6 +2,7 @@
 #include "timeline-waveform.hpp"
 #include "timeline.hpp"
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +11,56 @@
 #include <iostream>
 
 using namespace acmxvk::timeline;
+
+static bool test_audio_tracks() {
+    QTemporaryDir temp;
+    QFile wav(temp.filePath("audio clip.wav"));
+    if (!wav.open(QIODevice::WriteOnly))
+        return false;
+    QDataStream pcm(&wav);
+    pcm.setByteOrder(QDataStream::LittleEndian);
+    pcm.writeRawData("RIFF", 4);
+    pcm << quint32(16036);
+    pcm.writeRawData("WAVEfmt ", 8);
+    pcm << quint32(16) << quint16(1) << quint16(1) << quint32(8000) << quint32(16000) << quint16(2) << quint16(16);
+    pcm.writeRawData("data", 4);
+    pcm << quint32(16000);
+    wav.write(QByteArray(16000, '\0'));
+    wav.close();
+    Project edit;
+    edit.source_gain = 40;
+    edit.reactivity.source = "a3";
+    edit.audio_clips.append(AudioClip{wav.fileName(), 2, 6, 3, 27, 75, 12, 6});
+    edit.audio_clips.append(AudioClip{wav.fileName(), 3, 18, 0, 30, 50, 3, 0, true});
+    const auto saved = edit.json(temp.path());
+    QFile file(temp.filePath("audio.acmxtimeline"));
+    if (saved["version"].toInt() != 3 || !file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QJsonDocument(saved).toJson());
+    file.close();
+    Project copy;
+    if (!load(file.fileName(), copy).isEmpty() || saved != copy.json(temp.path()) || copy.reactivity.lane() != 3)
+        return false;
+    copy.media.append(Media{"no-sound.mkv", 3, false});
+    copy.clips.append(Clip{0, 0, 90});
+    if (copy.audible(0, 6) || !copy.audible(6, 1) || copy.audible(30, 18))
+        return false;
+    auto part = copy.range(12, 6);
+    if (part.audio_clips.size() != 1 || part.audio_clips[0].start != 6 || !part.audible(0, 6))
+        return false;
+    if (mix_audio(part, 0, 6) != mix_audio(copy, 12, 6) || !mix_audio(copy, 0, 90, 3).contains(wav.fileName()))
+        return false;
+    if (!copy.split(12) || !copy.change_fps(60) || copy.audio_clips[0].start != 12 || copy.audio_clips[0].fade_in != 24 || copy.audio_clips[1].out != 60)
+        return false;
+    copy.audio_clips[1].lane = 2;
+    if (copy.validate_audio().isEmpty())
+        return false;
+    copy.audio_clips[1].start = copy.audio_clips.first().end();
+    if (!copy.validate_audio().isEmpty())
+        return false;
+    copy.audio_clips[0].fade_out = 25;
+    return !copy.validate_audio().isEmpty();
+}
 
 static bool test_preview_cache() {
     PreviewCache cache;
@@ -130,6 +181,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_audio_tracks())
+        return 36;
     if (!test_preview_cache())
         return 35;
     if (!test_waveform())

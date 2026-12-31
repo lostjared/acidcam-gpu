@@ -8,7 +8,7 @@
 
 namespace acmxvk::timeline {
     Soundtrack soundtrack(const Project &project, const Clip &clip, int timeline_start) {
-        if (clip.mute || project.output.audio == "none")
+        if (clip.mute || !project.source_gain || project.output.audio == "none")
             return {};
         const auto &r = project.reactivity;
         if (r.replace_audio())
@@ -113,10 +113,9 @@ namespace acmxvk::timeline {
         if (program.isEmpty())
             return;
         QSet<QString> used;
-        for (const auto &clip : project.clips) {
-            const auto path = soundtrack(project, clip, 0).path;
+        const auto request = [&](const QString &path) {
             if (path.isEmpty() || used.contains(path))
-                continue;
+                return;
             used.insert(path);
             const QFileInfo info(path);
             const auto modified = info.lastModified().toMSecsSinceEpoch();
@@ -130,7 +129,11 @@ namespace acmxvk::timeline {
             }
             if (!entry.ready && path != active)
                 pending.append(path);
-        }
+        };
+        for (const auto &clip : project.clips)
+            request(soundtrack(project, clip, 0).path);
+        for (const auto &clip : project.audio_clips)
+            request(clip.path);
         if (!used.contains(active))
             stop();
         for (auto it = files.begin(); it != files.end();) {

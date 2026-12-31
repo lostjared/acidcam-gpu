@@ -149,8 +149,8 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    then runs ACMXVK headlessly for each processed section. Cancel removes
    the intermediate files.
 
-This version uses one contiguous video track with hard cuts and linked source
-audio. The FX and audio lanes show the selected settings for each clip.
+The editor uses one contiguous video track with hard cuts, linked source
+audio on A1 and independent audio clips on A2 and A3.
 Shader time and history restart at each cut and at the start of a preview.
 Projects support up to 24 hours. Allow disk space beside the destination for
 lossless FFV1 intermediates, which can be substantially larger than the input.
@@ -165,6 +165,32 @@ The launcher uses SDL2 for audio monitoring when available at build time.
 Playback follows the audio device's clock and skips late video frames to
 stay in sync. If the device cannot open, the monitor continues silently
 and reports the reason in the log. This does not affect exported audio.
+
+### Independent audio tracks
+
+1. Place the playhead where the sound should start. Open **Audio tracks**
+   in the media bin and click **Add audio**. Select a local audio or video
+   file. The editor uses the first audio stream.
+2. Choose **A2** or **A3**. Set the start on the timeline, the source in
+   and out points, and the fade lengths in project frames. The out point is
+   excluded. The two fades must fit inside the trimmed clip.
+3. Adjust **A1 volume** for the linked soundtrack and **Volume** for each
+   added clip. Set A1 to zero for a complete replacement. The mixer adds
+   the tracks together. Lower the volumes if overlapping sounds distort.
+4. Click **OK**. Drag audio clips along the timeline or between tracks.
+   To overlap sounds, put them on different tracks. Double-click an audio
+   clip to edit, duplicate or remove it. Undo and redo apply to audio edits.
+   On a small screen, scroll down within the timeline to see both tracks.
+
+The video determines the length of the edit. Video cuts and reordering
+leave independent audio at its original timeline position. Audio beyond
+the video end stays in the project and is omitted from playback and export.
+
+To drive effects from one track, select **A2** or **A3** under **Shader
+reactivity** in the mixer or **Timeline Properties > Audio**. Analysis
+follows that track's trims, volume and fades. **Mute in soundtrack** keeps
+the clip available for analysis. Setting volume to zero silences both.
+Use an audio-reactive shader on the video sections you want to affect.
 
 ### Audio waveforms
 
@@ -185,7 +211,9 @@ writing extra files beside your media.
 
 These settings belong to the timeline project. The live **Session** dialog
 and its saved preferences stay separate. **OK** applies changes as a single
-undoable edit. **Save** writes version 2 of the project. Version 1 files open
+undoable edit. Projects with independent audio, a changed A1 volume or an
+A2/A3 reactivity source save as version 3. Other edits save as version 2.
+The editor opens both versions. Version 1 files open
 with their original size, frame rate and per-clip history choices, using
 MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.
 
@@ -248,8 +276,9 @@ when the project has audible sound.
    Check **Loop the audio file** to repeat it. Otherwise its remaining
    duration after the file ends is silent. By default the original video
    audio stays in the export. **Use this file as the export soundtrack**
-   replaces it with the external file. Clip mute and the **none** encoder
-   silence the soundtrack while keeping shader analysis active.
+   replaces A1 with the external file. **Mute clip** silences A1 for that
+   video section. The **none** encoder silences all output tracks while
+   keeping shader analysis active.
 3. On a clip, search the bundled **Shader chain** library for `audio_`.
    Add `audio_reactive` for a pulse and color shift, `audio_spectrum` for
    frequency bands or `audio_history` for a scrolling spectrum. Custom

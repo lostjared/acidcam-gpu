@@ -120,7 +120,8 @@ namespace acmxvk::timeline {
     void Playback::run() {
         const int fps = project.fps;
         const bool proxy = !preview.isEmpty();
-        const bool external = !proxy && project.reactivity.replace_audio();
+        const bool mix = !proxy && project.has_mix();
+        const bool external = !proxy && !mix && project.reactivity.replace_audio();
         const int end = project.frames();
         bool sound = project.output.audio != "none";
         Speaker speaker;
@@ -143,11 +144,15 @@ namespace acmxvk::timeline {
             const auto video_args = monitor_video_args(media.path, start, count, fps);
             emit message(tool_command(ffmpeg, video_args));
             segment->video.start(ffmpeg, video_args);
-            if (sound && (proxy ? media.audio : !clip.mute && (external || media.audio))) {
+            if (sound && (proxy ? media.audio : project.audible(position, count))) {
                 if (external && previous && previous->audio) {
                     segment->audio = previous->audio;
                 } else {
-                    const auto args = monitor_audio_args(external ? project.reactivity.file : media.path, external ? position : start, external ? end - position : count, fps, external && project.reactivity.loop);
+                    QStringList args;
+                    if (mix)
+                        args << "-nostdin" << "-v" << "error" << mix_audio(project, position, count) << "-f" << "s16le" << "pipe:1";
+                    else
+                        args = monitor_audio_args(external ? project.reactivity.file : media.path, external ? position : start, external ? end - position : count, fps, external && project.reactivity.loop);
                     emit message(tool_command(ffmpeg, args));
                     segment->audio = std::make_shared<Decoder>();
                     segment->audio->start(ffmpeg, args);

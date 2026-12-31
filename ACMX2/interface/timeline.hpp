@@ -76,6 +76,22 @@ namespace acmxvk::timeline {
     QStringList pixel_formats(const QString &encoder);
     QStringList encoder_parameters();
 
+    struct AudioClip {
+        QString path;
+        int lane = 2;
+        int start = 0;
+        int in = 0;
+        int out = 0;
+        int gain = 100;
+        int fade_in = 0;
+        int fade_out = 0;
+        bool mute = false;
+        double seconds = 0; // Probed from the file when added or reopened.
+        int frames() const { return out - in; }
+        int end() const { return start + frames(); }
+        bool overlaps(int first, int last) const { return start < last && end() > first; }
+    };
+
     struct Reactivity {
         QString source = "off";
         QString file;
@@ -87,6 +103,7 @@ namespace acmxvk::timeline {
         bool soundtrack = false;
 
         bool external() const { return source == "file"; }
+        int lane() const { return source == "a2" ? 2 : source == "a3" ? 3 : 0; }
         bool replace_audio() const { return external() && soundtrack; }
         QString validate() const;
         QStringList arguments() const;
@@ -101,6 +118,11 @@ namespace acmxvk::timeline {
         Output output;
         Processing processing;
         Reactivity reactivity;
+        QVector<AudioClip> audio_clips;
+        int source_gain = 100;
+        bool has_mix() const { return !audio_clips.isEmpty() || source_gain != 100; }
+        QString validate_audio() const;
+        bool audible(int first, int count) const;
         int timeline_offset = 0; // Original start frame of a preview cut.
         QString read_properties(const QJsonObject &object);
         int source_frames(int index) const;
@@ -121,7 +143,8 @@ namespace acmxvk::timeline {
 
     QString timecode(int frame, int fps);
     QString read_media(const QString &path, Media &result);
-    QString check_audio_file(const QString &path);
+    QString check_audio_file(const QString &path, double *seconds = nullptr);
+    QStringList mix_audio(const Project &project, int first, int count, int analysis_lane = 0);
     QString audio_filter(int skip, int length, int fps);
     QString load(const QString &path, Project &result);
     QStringList effect_arguments(const Clip &clip, const QString &library, const QString &assets, const Processing &processing = {});

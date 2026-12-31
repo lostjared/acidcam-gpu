@@ -41,6 +41,8 @@ namespace acmxvk::timeline {
         include(tools.acmxvk);
         for (const auto &media : job.media)
             include(media.path);
+        for (const auto &clip : job.audio_clips)
+            include(clip.path);
         if (job.reactivity.external())
             include(job.reactivity.file);
         const QDir library(job.library);

@@ -192,6 +192,8 @@ namespace acmxvk::timeline {
         source->addItem("Off", "off");
         source->addItem("Source audio from each video", "video");
         source->addItem("External audio file", "file");
+        source->addItem("A2 independent audio track", "a2");
+        source->addItem("A3 independent audio track", "a3");
         source->setCurrentIndex(source->findData(reaction.source));
         auto *file = new QLineEdit(reaction.file);
         file->setReadOnly(true);
@@ -232,7 +234,7 @@ namespace acmxvk::timeline {
         auto *audioTime = new QCheckBox("Drive shader time with audio amplitude");
         audioTime->setChecked(reaction.audio_time);
         sound->addRow("", audioTime);
-        sound->addRow(note("Add an audio shader such as audio_reactive to a clip. Video audio follows trims. An external file starts at the beginning of the timeline and continues across cuts."));
+        sound->addRow(note("Add a shader such as audio_reactive. Use Audio tracks to arrange A2 and A3. Track reactivity follows trims, volume and fades even when muted. External files start at timeline zero."));
         const auto source_changed = [&] {
             const bool external = source->currentData() == "file";
             const bool enabled = source->currentData() != "off";
@@ -380,7 +382,7 @@ namespace acmxvk::timeline {
                 return warn("Enter an even resolution between 16x16 and 8192x8192.");
             Project changed = project;
             if (!changed.change_fps(fps->currentText().toInt()))
-                return warn("This frame rate would remove a short clip or exceed 24 hours.");
+                return warn("This frame rate would invalidate a clip, fade or track position.");
             changed.size = size;
             auto &out = changed.output;
             out.container = container->currentText();
