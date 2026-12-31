@@ -18,7 +18,7 @@ The repository name, `acidcam-gpu`, is historical. The current application is
 **ACMX**, and the shared interface and ACMXVK backend are version **2.142.0**.
 The established ACMX2 engine retains its own backend version, **2.101.1**.
 
-Open [the illustrated ACMXVK guide](ACMXVK/guide/README.md) for build
+Open [the illustrated ACMXVK guide](https://lostsidedead.biz/ACMXVK/) for build
 instructions, a tour of the live launcher and timeline editor, and a
 first video project with a sample shader. The guide works offline.
 
