@@ -898,6 +898,117 @@ static bool test_shader_morph() {
     return !c.morphing() && check_effect_assets(c, p.library, {}).isEmpty();
 }
 
+static bool test_playback_speed() {
+    QTemporaryDir temp;
+    const auto source = temp.filePath("speed.y4m");
+    if (!write_video(source))
+        return false;
+    Project p;
+    p.media.append(Media{source, 0.2, true, QSize(16, 16)});
+    p.clips = {Clip{0, 1, 6}};
+    auto &clip = p.clips.first();
+    clip.animation.curves["strength"] = {{0, 0}, {4, 1}};
+    const auto normal = p.json(temp.path());
+    for (int rate : {25, 50, 75, 100, 137, 200, 400}) {
+        for (bool reverse : {false, true}) {
+            clip.retime(rate, reverse);
+            const int count = (500 + rate - 1) / rate;
+            if (p.frames() != count || clip.animation.curves["strength"].lastKey() != count - 1)
+                return false;
+            for (int i = 0; i < count; ++i) {
+                const int expected = reverse ? 5 - i * rate / 100 : 1 + i * rate / 100;
+                const auto single = p.range(i, 1);
+                if (clip.source_frame(i) != expected || single.frames() != 1 || single.clips.first().source_frame(0) != expected)
+                    return false;
+                if (i == 0)
+                    continue;
+                auto cut = p;
+                if (!cut.split(i) || cut.frames() != count)
+                    return false;
+                for (int j = i; j < count; ++j)
+                    if (cut.clips.last().source_frame(j - i) != clip.source_frame(j))
+                        return false;
+            }
+        }
+    }
+    clip.retime(100, false);
+    if (p.json(temp.path()) != normal)
+        return false;
+    clip.retime(75, true);
+    auto edit = p;
+    Trim left(edit, TrimTrack::Sequence, 0, true);
+    left.move(edit, 3, 0);
+    left.apply(edit);
+    if (edit.frames() != 4 || edit.clips.first().source_frame(0) != 3 || edit.clips.first().timing.high != 25)
+        return false;
+    Trim right(edit, TrimTrack::Sequence, 0, false);
+    right.move(edit, 2, 0);
+    right.apply(edit);
+    if (edit.frames() != 2 || edit.clips.first().source_frame(1) != 2)
+        return false;
+    const auto audio = mix_audio(edit, 0, 2).join(' ');
+    if (!audio.contains("areverse") || !audio.contains("asetrate=36000") || !audio.contains("atrim=end_sample=3200"))
+        return false;
+    edit.reactivity.source = "file";
+    edit.reactivity.file = "external.wav";
+    edit.reactivity.soundtrack = true;
+    if (mix_audio(edit, 0, 2).join(' ').contains("areverse"))
+        return false;
+    if (!p.split(3))
+        return false;
+    auto cached = preview_job(p, 1);
+    PreviewCache cache;
+    cache.begin(cached, {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    auto changed = p;
+    changed.clips[0].timing.reverse = false;
+    if (cache.active.matches(changed, {}))
+        return false;
+    p.video_clips = {{0, 2, 1, 1, 6}};
+    p.video_clips.first().timing = {150, true};
+    const auto saved = p.json(temp.path());
+    QFile file(temp.filePath("speed.acmxtimeline"));
+    Project loaded;
+    const auto reload = [&](const QJsonObject &data) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(QJsonDocument(data).toJson());
+        file.close();
+        return load(file.fileName(), loaded).isEmpty();
+    };
+    if (saved["version"].toInt() != 13 || !reload(saved) || loaded.json(temp.path()) != saved ||
+        !loaded.change_fps(60) || loaded.clips.last().source_frame(0) != 7 || loaded.video_clips.first().frames() != 7)
+        return false;
+    auto invalid = saved;
+    auto clips = saved["clips"].toArray();
+    auto first = clips[0].toObject();
+    auto timing = first["timing"].toObject();
+    for (int rate : {-1, 0, 24, 401}) {
+        timing["percent"] = rate;
+        first["timing"] = timing;
+        clips[0] = first;
+        invalid["clips"] = clips;
+        if (reload(invalid))
+            return false;
+    }
+    invalid = saved;
+    invalid["version"] = 12;
+    if (reload(invalid))
+        return false;
+    auto layers = saved["video_clips"].toArray();
+    auto layer = layers[0].toObject();
+    timing = layer["timing"].toObject();
+    timing["high"] = 100;
+    layer["timing"] = timing;
+    layers[0] = layer;
+    invalid = saved;
+    invalid["video_clips"] = layers;
+    if (reload(invalid))
+        return false;
+    return true;
+}
+
 static bool test_region_export() {
     Project p;
     p.media.append(Media{"take.mkv", 10, true, QSize(3840, 2160)});
@@ -1301,6 +1412,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_playback_speed())
+        return 56;
     if (!test_region_export())
         return 55;
     if (!test_marks())

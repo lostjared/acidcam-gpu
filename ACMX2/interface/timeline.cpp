@@ -108,10 +108,11 @@ namespace acmxvk::timeline {
         if (i && left_frames <= clips[i - 1].transition.frames)
             return false;
         clips[i].transition = {};
-        right.in += left_frames;
+        right.timing.window(right.in, right.out, left_frames, right.frames(), right.out);
         right.animation = right.animation.slice(left_frames, right.frames());
         clips[i].animation = clips[i].animation.slice(0, left_frames);
-        clips[i].out = right.in;
+        auto &left = clips[i];
+        left.timing.window(left.in, left.out, 0, left_frames, left.out);
         clips.insert(i + 1, right);
         return true;
     }
@@ -143,10 +144,7 @@ namespace acmxvk::timeline {
         Project converted = *this;
         converted.fps = rate;
         for (Clip &c : converted.clips) {
-            const int end = converted.source_frames(c.source);
-            c.in = qRound(double(c.in) * rate / fps);
-            c.out = c.out == source_frames(c.source) ? end : std::min(end, qRound(double(c.out) * rate / fps));
-            if (c.in >= c.out)
+            if (!c.timing.change_fps(c.in, c.out, fps, rate, source_frames(c.source), converted.source_frames(c.source)))
                 return false;
             c.animation = c.animation.retime(double(rate) / fps, c.frames());
             if (c.transition.frames)
@@ -163,9 +161,8 @@ namespace acmxvk::timeline {
         }
         for (auto &clip : converted.video_clips) {
             clip.start = convert(clip.start);
-            clip.in = convert(clip.in);
-            const int end = converted.source_frames(clip.source);
-            clip.out = clip.out == source_frames(clip.source) ? end : std::min(end, convert(clip.out));
+            if (!clip.timing.change_fps(clip.in, clip.out, fps, rate, source_frames(clip.source), converted.source_frames(clip.source)))
+                return false;
         }
         if (!converted.validate_video().isEmpty())
             return false;
@@ -235,9 +232,9 @@ namespace acmxvk::timeline {
             const int end = offset + c.frames();
             const int next = offset + c.span();
             const int skip = std::max(0, first - offset);
-            c.in += skip;
-            c.out -= std::max(0, end - first - count);
-            if (c.in < c.out) {
+            const int until = std::min(c.frames(), first + count - offset);
+            if (skip < until) {
+                c.timing.window(c.in, c.out, skip, until, c.out);
                 auto &t = c.transition;
                 const int overlap = std::min(end, first + count) - std::max(next, first);
                 if (overlap <= 0)
@@ -490,6 +487,7 @@ namespace acmxvk::timeline {
             edit["in"] = c.in;
             edit["out"] = c.out;
             edit["mute"] = c.mute;
+            c.timing.write(edit);
             if (edit.contains("dream"))
                 version = std::max(5, version);
             if (edit.contains("keyframes"))
@@ -513,6 +511,9 @@ namespace acmxvk::timeline {
             version = 11;
         if (!marks.isEmpty())
             version = 12;
+        const auto retimed = [](const auto &clip) { return clip.timing.active(); };
+        if (std::any_of(clips.cbegin(), clips.cend(), retimed) || std::any_of(video_clips.cbegin(), video_clips.cend(), retimed))
+            version = 13;
         const auto &r = reactivity;
         const QJsonObject reaction{{"source", r.source}, {"file", relative(r.file)}, {"sensitivity", r.sensitivity}, {"warm_rate", r.warm_rate}, {"buffers", r.buffers}, {"audio_time", r.audio_time}, {"loop", r.loop}, {"soundtrack", r.soundtrack}};
         QJsonObject object{{"format", "acmxvk-timeline"}, {"version", version}, {"fps", fps}, {"width", size.width()}, {"height", size.height()}, {"library", relative(library)}, {"media", files}, {"clips", edits}, {"output", output.json()}, {"processing", processing.json()}, {"reactivity", reaction}};
@@ -559,8 +560,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 12 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 12).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 13 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 13).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -651,6 +652,8 @@ namespace acmxvk::timeline {
             c.out = edit["out"].toInt(-1);
             if (c.source < 0 || c.source >= p.media.size() || c.in < 0 || c.out <= c.in || c.out > 86400 * p.fps)
                 return QString("Invalid or unavailable source range for clip %1.").arg(p.clips.size() + 1);
+            if (!c.timing.read(edit, version) || !c.frames())
+                return "Invalid clip playback speed or source position.";
             if (version >= 7 && edit.contains("transition")) {
                 const auto t = edit["transition"].toObject();
                 c.transition = {t["type"].toString(), t["frames"].toInt(), t["vulkan"].toBool()};
@@ -803,7 +806,8 @@ namespace acmxvk::timeline {
 
     QString check_effect_assets(const Clip &clip, const QString &library, const Tools &tools) { return EffectAssets{}.check(clip, library, tools); }
 
-    QString render(const Project &project, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress, const ToolLog &log) {
+    QString render(const Project &edit, const Tools &tools, const QString &destination, const std::atomic_bool &cancel, const Progress &progress, const ToolLog &log) {
+        Project project = edit;
         if (project.clips.isEmpty())
             return "Add at least one clip to the timeline.";
         const Output &settings = project.output;
@@ -812,7 +816,7 @@ namespace acmxvk::timeline {
         for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_video(), project.validate_adjustments(), project.validate_transitions(true)})
             if (!issue.isEmpty())
                 return issue;
-        const auto overlays = project.visible_video();
+        auto overlays = project.visible_video();
         for (const auto &c : overlays)
             if (!QFileInfo(project.media[c.source].path).isFile())
                 return "Video overlay unavailable: " + project.media[c.source].path;
@@ -964,6 +968,81 @@ namespace acmxvk::timeline {
         const QString test_error = run(tools.ffmpeg, trial, "Checking " + settings.encoder + " export settings");
         if (!test_error.isEmpty())
             return test_error;
+        // FFmpeg's reverse buffers every decoded frame. For long cuts reverse
+        // bounded source windows into lossless scratch media, then run the
+        // speed filter, shader chain and transitions once across the joins.
+        const auto reverse_source = [&](auto &clip, bool audio, bool alpha) -> QString {
+            auto &timing = clip.timing;
+            if (!timing.reverse)
+                return {};
+            auto media = project.media.at(clip.source);
+            const qint64 pixels = qint64(media.size.width()) * media.size.height();
+            const int batch = qBound(1, int((96 * 1024 * 1024) / std::max<qint64>(1, pixels)), 30 * project.fps);
+            const int length = clip.out - clip.in;
+            if (length <= batch)
+                return {};
+            const int parts = (length + batch - 1) / batch;
+            total += parts + 1;
+            const QString prefix = "reverse" + QString::number(project.media.size());
+            QByteArray list;
+            QStringList files;
+            for (int end = clip.out; end > clip.in;) {
+                const int start = std::max(clip.in, end - batch);
+                const int seek = std::max(0, start / project.fps - 1);
+                const int skip = start - seek * project.fps;
+                const QString file = prefix + "-" + QString::number(files.size()) + ".mkv";
+                const ClipTiming backwards{100, true};
+                auto args = ffmpeg_options;
+                args << "-ss" << QString::number(seek) << "-i" << media.path << "-map" << "0:V:0"
+                     << "-vf" << backwards.video_filter(skip, end - start, project.fps) << "-c:v" << "ffv1";
+                if (alpha)
+                    args << "-pix_fmt" << "yuva444p";
+                if (audio && media.audio)
+                    args << "-map" << "0:a:0" << "-af" << backwards.sound_filter(skip, end - start, project.fps) << "-ac" << "2" << "-c:a" << "pcm_s16le";
+                args << file;
+                const auto error = run(tools.ffmpeg, args, QString("Reversing source  /  %1 of %2").arg(files.size() + 1).arg(parts));
+                if (!error.isEmpty())
+                    return error;
+                files << file;
+                list += "file " + file.toLatin1() + "\nduration " + seconds(end - start, project.fps).toLatin1() + "\n";
+                end = start;
+            }
+            if (!write(prefix + ".txt", list))
+                return "Could not write the reverse clip list.";
+            auto join = ffmpeg_options;
+            join << "-f" << "concat" << "-i" << prefix + ".txt" << "-c" << "copy" << prefix + ".mkv";
+            const auto error = run(tools.ffmpeg, join, "Joining reversed source");
+            if (!error.isEmpty())
+                return error;
+            for (const auto &file : files)
+                QFile::remove(work.filePath(file));
+            media.path = work.filePath(prefix + ".mkv");
+            media.seconds = double(length) / project.fps;
+            media.audio = media.audio && audio;
+            clip.source = project.media.size();
+            project.media.append(media);
+            clip.in = 0;
+            clip.out = length;
+            std::swap(timing.low, timing.high);
+            timing.reverse = false;
+            return {};
+        };
+        for (auto &clip : project.clips) {
+            const auto error = reverse_source(clip, true, false);
+            if (!error.isEmpty())
+                return error;
+        }
+        for (auto &clip : overlays) {
+            if (!clip.timing.reverse)
+                continue;
+            const int first = std::max(0, project.timeline_offset - clip.start);
+            const int end = std::min(clip.frames(), project.timeline_offset + project.frames() - clip.start);
+            clip.timing.window(clip.in, clip.out, first, end, clip.out);
+            clip.start += first;
+            const auto error = reverse_source(clip, false, clip.source_alpha);
+            if (!error.isEmpty())
+                return error;
+        }
         const auto audio_options = [&](const QString &stream, int skip, int length) { return QStringList{"-map", stream, "-af", audio_filter(skip, length, project.fps), "-ac", "2", "-c:a", "pcm_s16le"}; };
         // Decode once so looping and compressed-file seeking do not restart at
         // cuts. The WAV contains only the requested project or preview range.
@@ -1155,11 +1234,13 @@ namespace acmxvk::timeline {
             if (!mix && any_audio && silent)
                 prepare << "-f" << "lavfi" << "-i" << "anullsrc=r=48000:cl=stereo";
             // Normalize once at the project clock. Pad the fractional last frame at EOF.
-            const QString vf = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,setpts=PTS-STARTPTS,%3,setsar=1,format=yuv420p").arg(fps).arg(skip).arg(fx.scale_filter(project.size));
+            const QString vf = c.timing.video_filter(skip, c.out - c.in, project.fps) + "," + fx.scale_filter(project.size) + ",setsar=1,format=yuv420p";
             prepare << "-map" << "0:V:0" << "-vf" << vf << "-frames:v" << QString::number(c.frames()) << "-c:v" << "ffv1";
             // The engine's offline source-audio mode follows decoded video
             // timestamps. Its input is independent of the exported soundtrack.
-            if (react)
+            if (react && !need_track && c.timing.active())
+                prepare << "-map" << "0:a:0" << "-af" << c.timing.sound_filter(skip, c.out - c.in, project.fps) << "-ac" << "2" << "-c:a" << "pcm_s16le";
+            else if (react)
                 prepare << audio_options(need_track ? "1:a:0" : "0:a:0", need_track ? 0 : skip, c.frames());
             prepare << input;
             if (any_audio && mix && c.span()) {

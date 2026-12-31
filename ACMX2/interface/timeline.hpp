@@ -63,7 +63,26 @@ namespace acmxvk::timeline {
         static QStringList input(const QString &file, QSize size, int fps);
     };
 
-    // In and out are project-frame boundaries. Out is excluded.
+    // A split at a fractional speed can land between two source frames.
+    // Store the inset from each source edge in hundredths of a frame.
+    struct ClipTiming {
+        int percent = 100;
+        bool reverse = false;
+        int low = 0, high = 0;
+        bool active() const { return percent != 100 || reverse || low || high; }
+        int frames(int in, int out) const;
+        int source_frame(int in, int out, int local) const;
+        int extension(int in, int out, int limit, bool left) const;
+        void window(int &in, int &out, int first, int end, int limit);
+        bool change_fps(int &in, int &out, int from, int to, int old_limit, int new_limit);
+        QString label() const;
+        void write(QJsonObject &object) const;
+        bool read(const QJsonObject &object, int version);
+        QString video_filter(int skip, int source_frames, int fps) const;
+        QString sound_filter(int skip, int source_frames, int fps) const;
+    };
+
+    // In and out are source-frame boundaries at project fps. Out is excluded.
     struct Clip {
         int source = 0;
         int in = 0;
@@ -80,9 +99,12 @@ namespace acmxvk::timeline {
         Transition transition;
         QStringList morph_shaders;
         RegionMask mask;
-        int frames() const { return out - in; }
+        ClipTiming timing;
+        int frames() const { return timing.frames(in, out); }
+        int source_frame(int local) const { return timing.source_frame(in, out, local); }
         int span() const { return frames() - transition.frames; } // Until the next clip starts.
         void trim(int first, int end);
+        void retime(int percent, bool reverse);
         bool morphing() const { return !morph_shaders.isEmpty() && animation.curves.contains("morph"); }
         bool has_shaders() const { return !shaders.isEmpty() || morphing(); }
         bool primary_processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
@@ -156,7 +178,9 @@ namespace acmxvk::timeline {
         int out = 0;
         RegionMask mask;
         bool source_alpha = false;
-        int frames() const { return out - in; }
+        ClipTiming timing;
+        int frames() const { return timing.frames(in, out); }
+        int source_frame(int local) const { return timing.source_frame(in, out, local); }
         int end() const { return start + frames(); }
         bool overlaps(int first, int last) const { return start < last && end() > first; }
     };

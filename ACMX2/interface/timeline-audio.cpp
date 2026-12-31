@@ -4,7 +4,7 @@
 namespace acmxvk::timeline {
     bool Project::has_mix() const {
         return !audio_clips.isEmpty() || source_gain != 100 ||
-               std::any_of(clips.cbegin(), clips.cend(), [](const Clip &c) { return c.transition.frames > 0; });
+               std::any_of(clips.cbegin(), clips.cend(), [](const Clip &c) { return c.transition.frames > 0 || c.timing.active(); });
     }
 
     QString Project::validate_audio() const {
@@ -49,13 +49,13 @@ namespace acmxvk::timeline {
         QStringList inputs, filters;
         QString streams;
         int n = 0;
-        const auto add = [&](const QString &path, int skip, int length, int delay, int gain, bool loop, const AudioClip *clip) {
+        const auto add = [&](const QString &path, int skip, int length, int delay, int gain, bool loop, const AudioClip *clip, ClipTiming timing = {}) {
             const QString id = QString::number(n++);
             const int seek = loop ? 0 : std::max(0, skip / fps - 1);
             if (loop)
                 inputs << "-stream_loop" << "-1";
             inputs << "-ss" << QString::number(seek) << "-i" << path;
-            QString chain = "[" + id + ":a:0]" + audio_filter(skip - seek * fps, length, fps) + ",aformat=sample_fmts=fltp:channel_layouts=stereo";
+            QString chain = "[" + id + ":a:0]" + timing.sound_filter(skip - seek * fps, length, fps) + ",aformat=sample_fmts=fltp:channel_layouts=stereo";
             if (clip && (clip->fade_in || clip->fade_out)) {
                 // Preserve the fade's sample position when a cut bisects it.
                 chain += ",asettb=1/48000,asetpts=N+" + samples(skip - clip->in);
@@ -86,15 +86,23 @@ namespace acmxvk::timeline {
                 const auto &media = project.media[c.source];
                 if ((c.mute && analysis_lane != 1) || !project.source_gain || (!r.replace_audio() && !media.audio))
                     return;
-                const int skip = r.replace_audio() ? begin : c.in + local + (outgoing ? c.span() : 0);
                 const int length = outgoing ? std::min(count, t.frames - local) : count;
+                const int from = local + (outgoing ? c.span() : 0);
+                int skip = begin, end = begin + length;
+                ClipTiming timing;
+                if (!r.replace_audio()) {
+                    timing = c.timing;
+                    skip = c.in;
+                    end = c.out;
+                    timing.window(skip, end, from, from + length, c.out);
+                }
                 AudioClip fade;
                 if (local < t.frames) {
                     fade.in = skip - (local + t.offset);
                     fade.out = fade.in + t.duration();
                     (outgoing ? fade.fade_out : fade.fade_in) = t.duration();
                 }
-                add(r.replace_audio() ? r.file : media.path, skip, length, 0, project.source_gain, r.replace_audio() && r.loop, &fade);
+                add(r.replace_audio() ? r.file : media.path, skip, end - skip, 0, project.source_gain, r.replace_audio() && r.loop, &fade, timing);
             };
             source(project.clips[i], false);
             if (local < t.frames)

@@ -28,7 +28,7 @@ namespace acmxvk::timeline {
             if (!c.mask.valid())
                 return "Invalid video mask.";
             if (c.lane < 2 || c.lane > 3 || c.source < 0 || c.source >= media.size() || c.start < 0 || c.start >= limit ||
-                c.in < 0 || c.out <= c.in || c.out > limit || c.end() > limit || (check_duration && c.out > project.source_frames(c.source)))
+                c.in < 0 || c.out <= c.in || c.out > limit || !c.frames() || c.end() > limit || (check_duration && c.out > project.source_frames(c.source)))
                 return "Invalid video track, media source, position or trim.";
             if (c.start < ends[c.lane - 2])
                 return QString("Clips overlap on V%1. Change the start frame, trim the clip or use the other track.").arg(c.lane);
@@ -49,6 +49,7 @@ namespace acmxvk::timeline {
                 item["mask"] = c.mask.json();
             if (c.source_alpha)
                 item["source_alpha"] = true;
+            c.timing.write(item);
             layers.append(item);
         }
         object["video_tracks"] = tracks;
@@ -72,6 +73,8 @@ namespace acmxvk::timeline {
             if (!clip.mask.read(c["mask"]) || (c.contains("source_alpha") && !c["source_alpha"].isBool()))
                 return "Invalid video mask or source alpha setting.";
             clip.source_alpha = c["source_alpha"].toBool();
+            if (!clip.timing.read(c, object["version"].toInt()))
+                return "Invalid video layer playback settings.";
             video_clips.append(clip);
         }
         // Validate the structure now. The loader checks source durations
@@ -101,7 +104,9 @@ namespace acmxvk::timeline {
             const auto &track = video_tracks[c.lane - 2];
             const int first = std::max(c.start, timeline_offset);
             const int length = std::min(c.end(), stop) - first;
-            const int source = c.in + first - c.start;
+            auto slice = c;
+            slice.timing.window(slice.in, slice.out, first - c.start, first - c.start + length, c.out);
+            const int source = slice.in;
             const int seek = std::max(0, source / fps - 1);
             const int skip = source - seek * fps;
             const int offset = intro + first - timeline_offset;
@@ -124,8 +129,9 @@ namespace acmxvk::timeline {
                     scale += ":color=black@0";
                 scale = "format=yuva420p," + scale;
             }
-            const auto input = QString("[%1:V:0]fps=%2:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%3:end_frame=%4,%5,setsar=1,format=%6,settb=1/%2,setpts=N+%7")
-                                   .arg(id).arg(fps).arg(skip).arg(skip + length).arg(scale, c.source_alpha ? QString("yuva420p") : format).arg(offset);
+            const auto input = QString("[%1:V:0]%2,%3,setsar=1,format=%4,settb=1/%5,setpts=N+%6")
+                                   .arg(id, slice.timing.video_filter(skip, slice.out - slice.in, fps), scale, c.source_alpha ? QString("yuva420p") : format)
+                                   .arg(fps).arg(offset);
             QString matte;
             if (c.source_alpha) {
                 graph << input + ",split[picture" + id + "][alpha" + id + "]";

@@ -124,7 +124,8 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
 3. Click **Split at playhead** (`Ctrl+K`) at the start and end of the portion to
    change. Each section inherits its previous effects. **In** and **Out** trim
    the selected clip in source frames at the project rate, with Out excluded.
-   Drag clips to reorder them. Duplicate, delete, undo and redo work on the
+   Use [**Speed...**](#playback-speed-and-reverse-video) to retime a clip
+   or play it backwards. Drag clips to reorder them. Duplicate, delete, undo and redo work on the
    sequence without modifying the source files.
 4. Select a section. In **Shader chain**, type any part of a shader name to
    filter the results as you type. Search ignores capitalization. Use the
@@ -341,6 +342,30 @@ Labels stay at their timeline positions when clips move. Shortening the
 timeline clips regions at its new end and removes labels starting beyond
 it. **Undo** restores them. Labels appear only in the editor.
 
+### Playback speed and reverse video
+
+Select a V1 clip and click **Speed...** beside its In and Out fields.
+For a V2 or V3 overlay, open **Video tracks...**, select the layer and
+click **Speed...** there. Enter a whole percentage from **25%** to
+**400%**, or use a preset. Check **Reverse playback** to run backwards.
+The dialog shows the resulting duration before you apply the change.
+Choose **100%** and clear **Reverse playback** to restore normal playback.
+
+- **50%** doubles the duration and **200%** halves it. Duration rounds up
+  to a whole project frame. The editor repeats or skips source frames.
+  Source In and Out keep their original order, even in reverse.
+- On V1, later clips move to follow the new duration. Effect keyframes
+  scale to fit and run in timeline order. The shader clock speed remains
+  independent. Shorten a transition first if it prevents a faster speed.
+- Linked source audio and source-driven audio reactivity follow the
+  picture. Changing speed changes pitch. Replacement soundtracks, A2/A3,
+  overlays, adjustment layers and markers keep their project positions.
+  Shortening V1 can trim or remove markers beyond the new end. Use
+  **Undo** to restore the previous edit.
+- **Play** and scrubbing follow the V1 timing. Use **Preview effects** to
+  see the full composite. Long reverse renders use temporary lossless
+  files beside the output, so allow extra free space.
+
 ### Render a region
 
 1. Shift-drag the time ruler or click a teal region. Press **Ctrl+Shift+R**
@@ -362,8 +387,9 @@ adds four seconds before the selected frames.
 
 These settings belong to the timeline project. The live **Session** dialog
 and its saved preferences stay separate. **OK** applies changes as a single
-undoable edit. The editor opens project versions 1 through 12. Named markers
-and regions require version 12. Projects without them save in the earliest
+undoable edit. The editor opens project versions 1 through 13. Playback
+speed and reverse require version 13. Named markers and regions require
+version 12. Projects save in the earliest
 supported format for their features, starting at version 2. Version 1 files open
 with their original size, frame rate and per-clip history choices, using
 MP4, H.264 and AAC defaults. Use **Save as** to keep a version 1 copy.

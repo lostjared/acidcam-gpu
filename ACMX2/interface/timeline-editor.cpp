@@ -506,7 +506,8 @@ namespace acmxvk::timeline {
                             const auto &t = project.clips[i - 1].transition;
                             setToolTip(t.label() + QString("  /  %1 frames\nDouble-click to edit the transition.").arg(t.frames));
                         } else {
-                            setToolTip(timecode(pos, project.fps) + "  " + basename(project.media[c.source].path) + "\n" + effects(c));
+                            const QString speed = c.timing.active() ? "\n" + c.timing.label() : QString();
+                            setToolTip(timecode(pos, project.fps) + "  " + basename(project.media[c.source].path) + speed + "\n" + effects(c));
                         }
                     }
                 }
@@ -546,7 +547,7 @@ namespace acmxvk::timeline {
                 update();
             }
 
-            void draw_waveform(QPainter &p, const QRect &visible, int x, int w, int start, int end, const Soundtrack &track, const WaveformCache::Entry *entry, const AudioClip *clip = nullptr) const {
+            void draw_waveform(QPainter &p, const QRect &visible, int x, int w, int start, int end, const Soundtrack &track, const WaveformCache::Entry *entry, const AudioClip *clip = nullptr, const Clip *source = nullptr) const {
                 const int top = clip ? extra_top + (clip->lane - 2) * extra_height + 20 : audio_top + 22;
                 const int half = clip ? 14 : 18;
                 const int mid = top + half;
@@ -563,16 +564,19 @@ namespace acmxvk::timeline {
                 // Include peaks at both clip edges, even when the separator
                 // leaves only one drawable column for a short clip.
                 const auto sample = [&](int pixel) {
-                    if (pixel == x)
-                        return offset;
-                    if (pixel == x + w)
-                        return offset + qint64(end - start) * per_frame;
-                    return offset + qint64((pixel / scale - start) * per_frame);
+                    const double local = pixel == x ? 0.0 : pixel == x + w ? double(end - start) : pixel / scale - start;
+                    if (!source)
+                        return offset + qint64(local * per_frame);
+                    const auto &t = source->timing;
+                    const int a = source->in * 100 + t.low, b = source->out * 100 - t.high;
+                    const double ticks = qBound(0.0, local * t.percent, double(b - a));
+                    return qint64((t.reverse ? b - ticks : a + ticks) * per_frame / 100);
                 };
                 p.setPen(audible ? QColor("#62dfbe") : QColor("#758493"));
                 for (int pixel = left; pixel < right; ++pixel) {
-                    const auto first = sample(pixel);
-                    const int level = entry->waveform.peak(first, std::max(first + 1, sample(pixel + 1)), track.loop && entry->ready);
+                    const auto a = sample(pixel), b = sample(pixel + 1);
+                    const auto first = std::min(a, b);
+                    const int level = entry->waveform.peak(first, std::max(first + 1, std::max(a, b)), track.loop && entry->ready);
                     if (level) {
                         double gain = (clip ? clip->gain : project.source_gain) / 100.0;
                         if (clip) {
@@ -624,7 +628,8 @@ namespace acmxvk::timeline {
                     };
                     const QColor color = colors[c.source % 5];
                     band(31, 32, color, QString::number(i + 1) + "  " + basename(m.path));
-                    band(63, 27, color.darker(120), timecode(c.frames(), project.fps));
+                    const auto timing = c.timing.active() ? c.timing.label() + "  /  " : QString();
+                    band(63, 27, color.darker(120), timing + timecode(c.frames(), project.fps));
                     if (inset && overlap)
                         p.drawPixmap(x + 4, 34, 46, 26, thumb);
                     else if (inset)
@@ -662,7 +667,7 @@ namespace acmxvk::timeline {
                     else if (entry && !entry->ready)
                         sound += "  /  Loading waveform...";
                     band(audio_top, 22, audible ? QColor("#186050") : QColor("#272d35"), sound);
-                    draw_waveform(p, event->rect(), x, w, clip_start, start, track, entry);
+                    draw_waveform(p, event->rect(), x, w, clip_start, start, track, entry, nullptr, r.replace_audio() ? nullptr : &c);
                     if (overlap) {
                         const auto &t = project.clips[i - 1].transition;
                         const int width = strip_width;
@@ -759,6 +764,8 @@ namespace acmxvk::timeline {
                     p.setPen(Qt::white);
                     const auto text = box.adjusted(6 + inset, 3, -5, -3);
                     auto mode = track.visible ? QString("%1%  %2").arg(track.opacity).arg(track.blend) : QString("Hidden");
+                    if (c.timing.active())
+                        mode = c.timing.label() + "  /  " + mode;
                     if (c.mask.active())
                         mode += "  Mask";
                     if (c.source_alpha)
@@ -1390,6 +1397,25 @@ namespace acmxvk::timeline {
             out->setPrefix("Out  ");
             in->setToolTip("First frame in source, measured at the project frame rate");
             out->setToolTip("First excluded frame in source, measured at the project frame rate");
+            button(trim, "Speed...", [this] {
+                const int i = tracks->selected;
+                if (i < 0)
+                    return;
+                stop_monitor();
+                const auto &clip = project.clips.at(i);
+                auto timing = clip.timing;
+                const int minimum = 1 + clip.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
+                const int maximum = project.fps * 86400 - project.frames() + clip.frames();
+                if (!edit_speed(this, timing, clip.in, clip.out, project.fps, minimum, maximum, true))
+                    return;
+                const int start = project.start(i);
+                const double position = double(state.frame - start) / clip.frames();
+                snapshot();
+                auto &edited = project.clips[i];
+                edited.retime(timing.percent, timing.reverse);
+                state.frame = start + std::min(edited.span() - 1, qRound(position * edited.frames()));
+                refresh();
+            })->setToolTip("Change the clip playback speed or play it backwards.");
             auto *flags = row(right);
             flags->addWidget(mute);
             flags->addWidget(history);
@@ -1819,12 +1845,17 @@ namespace acmxvk::timeline {
                     if (updating || tracks->selected < 0)
                         return;
                     const int i = tracks->selected;
-                    if (project.frames() - project.clips[i].frames() + out->value() - in->value() > project.fps * 86400) {
+                    auto edited = project.clips.at(i);
+                    edited.trim(in->value(), out->value());
+                    if (project.frames() - project.clips.at(i).frames() + edited.frames() > project.fps * 86400 ||
+                        edited.span() <= (i ? project.clips.at(i - 1).transition.frames : 0)) {
                         inspect();
                         return;
                     }
+                    snapshot();
+                    project.clips[i] = edited;
                     state.frame = project.start(i);
-                    alter([&](Clip &c) { c.trim(in->value(), out->value()); });
+                    refresh();
                 });
             connect(history, &QCheckBox::clicked, this, [this](bool value) { alter([&](Clip &c) { c.history = value; }); });
             connect(mute, &QCheckBox::clicked, this, [this](bool value) { alter([&](Clip &c) { c.mute = value; }); });
@@ -2056,15 +2087,16 @@ namespace acmxvk::timeline {
             chain->clear();
             if (i >= 0) {
                 const Clip &c = project.clips[i];
-                inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1));
+                inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1) + (c.timing.active() ? "   /   " + c.timing.label() : QString()));
                 const auto morph_keys = c.animation.curves.value("morph").size();
                 effect_mask->setText(c.mask.active() ? "Mask on..." : "Mask...");
                 effect_mask->setStyleSheet(c.mask.active() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 morph->setText(c.morphing() ? QString("Morph (%1 %2)...").arg(morph_keys).arg(morph_keys == 1 ? "key" : "keys") : "Shader morph...");
                 morph->setStyleSheet(c.morphing() ? "QPushButton {background:#245681; border-color:#5d92c9;}" : "");
                 const int minimum = 1 + c.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
-                in->setRange(0, c.out - minimum);
-                out->setRange(c.in + minimum, project.source_frames(c.source));
+                const int ticks = (minimum - 1) * c.timing.percent;
+                in->setRange(0, c.out - (ticks + c.timing.high) / 100 - 1);
+                out->setRange(c.in + (ticks + c.timing.low) / 100 + 1, project.source_frames(c.source));
                 in->setValue(c.in);
                 out->setValue(c.out);
                 mute->setChecked(c.mute);
@@ -2333,7 +2365,7 @@ namespace acmxvk::timeline {
             }
             // Scrubbing only needs one image and never opens an audio device.
             const Clip &clip = project.clips[i];
-            const auto args = monitor_video_args(project.media[clip.source].path, clip.in + state.frame - project.start(i), 1, project.fps);
+            const auto args = monitor_video_args(project.media[clip.source].path, clip.source_frame(state.frame - project.start(i)), 1, project.fps);
             auto *proc = decoder = new QProcess(this);
             connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError error) {
                 if (error == QProcess::FailedToStart) {

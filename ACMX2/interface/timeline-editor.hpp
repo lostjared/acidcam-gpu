@@ -25,6 +25,7 @@ namespace acmxvk::timeline {
     bool edit_audio_tracks(QWidget *parent, Project &project, int frame, int selected);
     bool edit_mask(QWidget *parent, const Project &project, const Tools &tools, int frame, RegionMask &target, VideoClip *overlay = nullptr);
     bool edit_video_tracks(QWidget *parent, Project &project, const Tools &tools, int frame, int selected, int source, bool &preview);
+    bool edit_speed(QWidget *parent, ClipTiming &timing, int in, int out, int fps, int minimum, int maximum, bool sequence);
     bool edit_properties(QWidget *parent, Project &project, const QString &ffmpeg, const ToolLog &log = {});
     void open_editor(QWidget *parent, Tools tools, const QString &library, const QString &video, const QStringList &session_chain, const QString &performance = {});
 } // namespace acmxvk::timeline

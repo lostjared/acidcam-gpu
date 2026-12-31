@@ -4,9 +4,16 @@
 
 namespace acmxvk::timeline {
     void Clip::trim(int first, int end) {
-        animation = animation.slice(first - in, end - first);
+        const int before = frames();
+        const bool leading = timing.reverse ? end != out : first != in;
+        if (first != in)
+            timing.low = 0;
+        if (end != out)
+            timing.high = 0;
+        const int offset = timing.active() ? (leading ? before - timing.frames(first, end) : 0) : first - in;
         in = first;
         out = end;
+        animation = animation.slice(offset, frames());
     }
 
     Trim::Trim(const Project &p, TrimTrack kind, int i, bool leading) : track(kind), index(i), left(leading) {
@@ -20,8 +27,9 @@ namespace acmxvk::timeline {
             const int incoming = i ? p.clips[i - 1].transition.frames : 0;
             length = c.frames();
             origin = left ? start : start + c.span();
-            low = left ? start - std::min(c.in, limit - total) : start + incoming + 1;
-            high = left ? start + c.span() - incoming - 1 : origin + std::min(p.source_frames(c.source) - c.out, limit - total);
+            const int extra = std::min(c.timing.extension(c.in, c.out, p.source_frames(c.source), left), limit - total);
+            low = left ? start - extra : start + incoming + 1;
+            high = left ? start + c.span() - incoming - 1 : origin + extra;
         } else if (track == TrimTrack::Adjustment) {
             const auto &c = p.adjustments[i].effects;
             length = c.frames();
@@ -31,12 +39,12 @@ namespace acmxvk::timeline {
         } else {
             // Independent tracks stay at absolute project times. A trim
             // cannot run through another clip on the same lane.
-            const auto bounds = [&](const auto &clips, int source_end, int minimum) {
+            const auto bounds = [&](const auto &clips, int extra, int minimum) {
                 const auto &c = clips[i];
                 length = c.frames();
                 origin = left ? c.start : c.end();
-                low = left ? std::max(0, c.start - c.in) : c.start + minimum;
-                high = left ? std::min(c.end() - minimum, total - 1) : std::min(c.end() + source_end - c.out, std::max(total, c.end()));
+                low = left ? std::max(0, c.start - extra) : c.start + minimum;
+                high = left ? std::min(c.end() - minimum, total - 1) : std::min(c.end() + extra, std::max(total, c.end()));
                 for (const auto &other : clips) {
                     if (other.lane != c.lane)
                         continue;
@@ -46,12 +54,13 @@ namespace acmxvk::timeline {
                         high = std::min(high, other.start);
                 }
             };
-            if (track == TrimTrack::Video)
-                bounds(p.video_clips, p.source_frames(p.video_clips[i].source), 1);
-            else {
+            if (track == TrimTrack::Video) {
+                const auto &c = p.video_clips[i];
+                bounds(p.video_clips, c.timing.extension(c.in, c.out, p.source_frames(c.source), left), 1);
+            } else {
                 const auto &c = p.audio_clips[i];
                 const int source_end = c.seconds > 0 ? std::max(c.out, qRound(c.seconds * p.fps)) : c.out;
-                bounds(p.audio_clips, source_end, std::max(1, c.fade_in + c.fade_out));
+                bounds(p.audio_clips, left ? c.in : source_end - c.out, std::max(1, c.fade_in + c.fade_out));
             }
         }
         position = origin;
@@ -114,23 +123,29 @@ namespace acmxvk::timeline {
 
     int Trim::apply(Project &p) const {
         const int delta = position - origin;
-        if (track == TrimTrack::Sequence || track == TrimTrack::Adjustment) {
-            auto &c = track == TrimTrack::Sequence ? p.clips[index] : p.adjustments[index].effects;
+        const auto trim_video = [&](auto &c) {
+            c.timing.window(c.in, c.out, left ? delta : 0, c.frames() + (left ? 0 : delta), p.source_frames(c.source));
+        };
+        if (track == TrimTrack::Sequence) {
+            auto &c = p.clips[index];
+            trim_video(c);
+            c.animation = c.animation.slice(left ? delta : 0, c.frames());
+            return p.start(index) + (left ? 0 : c.span() - 1);
+        } else if (track == TrimTrack::Adjustment) {
+            auto &c = p.adjustments[index].effects;
             c.trim(c.in + (left ? delta : 0), c.out + (left ? 0 : delta));
-            if (track == TrimTrack::Sequence)
-                return p.start(index) + (left ? 0 : c.span() - 1);
+        } else if (track == TrimTrack::Video) {
+            auto &c = p.video_clips[index];
+            trim_video(c);
+            if (left)
+                c.start = position;
         } else {
-            const auto update = [&](auto &c) {
-                if (left) {
-                    c.start = position;
-                    c.in += delta;
-                } else
-                    c.out += delta;
-            };
-            if (track == TrimTrack::Video)
-                update(p.video_clips[index]);
-            else
-                update(p.audio_clips[index]);
+            auto &c = p.audio_clips[index];
+            if (left) {
+                c.start = position;
+                c.in += delta;
+            } else
+                c.out += delta;
         }
         return left ? position : position - 1;
     }

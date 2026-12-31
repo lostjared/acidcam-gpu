@@ -13,7 +13,7 @@ namespace acmxvk::timeline {
             return false;
         }
         const auto &clip = project.clips[index];
-        const int source_frame = clip.in + frame - project.start(index);
+        const int source_frame = clip.source_frame(frame - project.start(index));
         QDialog dialog(parent);
         dialog.setWindowTitle("Shader thumbnails  /  " + timecode(frame, project.fps));
         dialog.resize(792, 505);

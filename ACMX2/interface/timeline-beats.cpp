@@ -124,12 +124,19 @@ namespace acmxvk::timeline {
         BeatDetector detector(options);
         const int total = project.frames();
         int first = 0;
-        for (const auto &clip : project.clips) {
+        while (first < total) {
             if (cancel)
                 return {};
             // A1 follows video edits. Independent tracks and external audio
             // can be read straight through without resetting at each cut.
-            const int count = options.lane == 0 || options.lane == 1 ? clip.span() : total;
+            int count = total;
+            if (options.lane == 0 || options.lane == 1) {
+                const int index = project.at(first);
+                const auto &clip = project.clips[index];
+                count = project.start(index) + clip.span() - first;
+                if (clip.timing.reverse)
+                    count = std::min(count, 30 * project.fps);
+            }
             QStringList args{"-nostdin", "-v", "error", "-xerror"};
             if (options.lane == -1) {
                 if (project.reactivity.loop)
@@ -169,8 +176,6 @@ namespace acmxvk::timeline {
                 return {{}, 0, details.isEmpty() ? "FFmpeg did not return the expected audio duration." : details};
             }
             first += count;
-            if (first >= total)
-                break;
         }
         return detector.finish(project.fps, total);
     }

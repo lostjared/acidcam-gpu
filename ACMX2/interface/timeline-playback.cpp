@@ -109,10 +109,18 @@ namespace acmxvk::timeline {
         }
     } // namespace
 
-    QStringList monitor_video_args(const QString &path, int start, int count, int fps) {
+    static QStringList monitor_cut(const QString &path, int start, int length, int fps, const ClipTiming &timing) {
         const int seek = std::max(0, start / fps - 1);
-        const auto vf = QString("fps=%1:start_time=0,tpad=stop_mode=clone:stop=2,trim=start_frame=%2,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2").arg(fps).arg(start - seek * fps);
+        const int count = timing.frames(0, length);
+        const QString fit = "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2";
+        const auto cut = timing.video_filter(start - seek * fps, length, fps);
+        // Buffer monitor-sized frames for reverse, even on a 4K source.
+        const auto vf = timing.reverse ? fit + "," + cut : cut + "," + fit;
         return {"-nostdin", "-loglevel", "error", "-ss", QString::number(seek), "-i", path, "-map", "0:V:0", "-an", "-vf", vf, "-frames:v", QString::number(count), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"};
+    }
+
+    QStringList monitor_video_args(const QString &path, int start, int count, int fps) {
+        return monitor_cut(path, start, count, fps, {});
     }
 
     Playback::Playback(const Project &edit, int start, const QString &file, const QString &tool, QObject *parent, int origin) : QThread(parent), project(edit), first(start), preview_start(origin < 0 ? start : origin), preview(file), ffmpeg(tool) {}
@@ -137,11 +145,21 @@ namespace acmxvk::timeline {
             auto segment = std::make_unique<Segment>();
             const auto &clip = project.clips[i];
             const auto &media = proxy ? rendered : project.media[clip.source];
-            const int offset = previous ? 0 : position - project.start(i);
-            const int count = proxy ? std::min(preview_start + preview_seconds * fps, end) - position : clip.span() - offset;
+            const int offset = position - project.start(i);
+            int count = proxy ? std::min(preview_start + preview_seconds * fps, end) - position : clip.span() - offset;
+            // FFmpeg buffers the input to reverse. Limit each monitor request
+            // to a short run of source frames and prefetch the next run.
+            if (!proxy && clip.timing.reverse)
+                count = std::min(count, std::max(1, 100 * fps / clip.timing.percent));
             segment->frames = count;
             const int start = proxy ? position - preview_start : clip.in + offset;
-            const auto video_args = monitor_video_args(media.path, start, count, fps);
+            QStringList video_args;
+            if (!proxy && clip.timing.active()) {
+                auto part = clip;
+                part.timing.window(part.in, part.out, offset, offset + count, clip.out);
+                video_args = monitor_cut(media.path, part.in, part.out - part.in, fps, part.timing);
+            } else
+                video_args = monitor_video_args(media.path, start, count, fps);
             emit message(tool_command(ffmpeg, video_args));
             segment->video.start(ffmpeg, video_args);
             if (sound && (proxy ? media.audio : project.audible(position, count))) {
@@ -160,7 +178,7 @@ namespace acmxvk::timeline {
             }
             return segment;
         };
-        int i = project.at(first);
+        const int i = project.at(first);
         if (i < 0)
             return;
         auto current = prepare(i, first, nullptr);
@@ -238,8 +256,8 @@ namespace acmxvk::timeline {
                 // Track samples consumed by the device, not bytes decoded or
                 // timer ticks. Silent playback follows the monotonic clock.
                 const qint64 elapsed = consumed + (audible ? 0 : clock.elapsed() * pcm_rate / 1000);
-                if (!proxy && !next && i + 1 < project.clips.size() && expected - elapsed <= pcm_rate / 4)
-                    next = prepare(i + 1, first + count, current.get());
+                if (!proxy && !next && first + count < end && expected - elapsed <= pcm_rate / 4)
+                    next = prepare(project.at(first + count), first + count, current.get());
                 const int due = int(elapsed * fps / pcm_rate);
                 if (displayed + 1 < count && displayed < due) {
                     const auto rgb = video.read(frame_bytes);
@@ -255,7 +273,6 @@ namespace acmxvk::timeline {
             if (audible)
                 speaker.pause(true);
             current = std::move(next);
-            ++i;
             first += count;
         }
     }

@@ -122,8 +122,7 @@ namespace acmxvk::timeline {
                     return;
                 Clip part = clip;
                 if (from || until != clip.frames()) {
-                    part.in += from;
-                    part.out = clip.in + until;
+                    part.timing.window(part.in, part.out, from, until, part.out);
                     part.animation = clip.animation.slice(from, until - from);
                     if (until != clip.frames())
                         part.transition = {};

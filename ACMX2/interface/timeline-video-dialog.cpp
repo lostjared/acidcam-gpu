@@ -3,6 +3,60 @@
 #include <algorithm>
 
 namespace acmxvk::timeline {
+    bool edit_speed(QWidget *parent, ClipTiming &timing, int in, int out, int fps, int minimum, int maximum, bool sequence) {
+        QDialog dialog(parent);
+        dialog.setWindowTitle("Playback speed and direction");
+        dialog.setMinimumWidth(420);
+        auto *form = new QFormLayout(&dialog);
+        auto *speed = new QSpinBox;
+        speed->setRange(25, 400);
+        speed->setSuffix("%");
+        speed->setValue(timing.percent);
+        auto *row = new QHBoxLayout;
+        row->addWidget(speed, 1);
+        for (int rate : {25, 50, 100, 200, 400}) {
+            auto *button = new QPushButton(QString::number(rate) + "%");
+            button->setAutoDefault(false);
+            row->addWidget(button);
+            QObject::connect(button, &QPushButton::clicked, speed, [speed, rate] { speed->setValue(rate); });
+        }
+        form->addRow("Speed", row);
+        auto *reverse = new QCheckBox("Reverse playback");
+        reverse->setChecked(timing.reverse);
+        form->addRow("", reverse);
+        auto *duration = new QLabel;
+        form->addRow("Duration", duration);
+        auto *hint = new QLabel(sequence ? "Linked audio follows the video and changes pitch. Effect keys scale to the new duration. Other tracks and markers stay on project time."
+                                         : "Only this video layer changes. Its start stays fixed.");
+        hint->setWordWrap(true);
+        form->addRow(hint);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        form->addRow(buttons);
+        const auto update = [&] {
+            auto next = timing;
+            next.percent = speed->value();
+            const int count = next.frames(in, out);
+            const bool valid = count >= minimum && count <= maximum;
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(valid);
+            if (count < minimum)
+                duration->setText("Too short for the transitions. Reduce the speed.");
+            else if (count > maximum)
+                duration->setText("This would exceed the 24-hour timeline limit.");
+            else
+                duration->setText(QString("%1   /   %2 frames at %3 fps").arg(timecode(count, fps)).arg(count).arg(fps));
+        };
+        QObject::connect(speed, qOverload<int>(&QSpinBox::valueChanged), &dialog, update);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        update();
+        speed->selectAll();
+        if (dialog.exec() != QDialog::Accepted || (speed->value() == timing.percent && reverse->isChecked() == timing.reverse))
+            return false;
+        timing.percent = speed->value();
+        timing.reverse = reverse->isChecked();
+        return true;
+    }
+
     bool edit_video_tracks(QWidget *parent, Project &project, const Tools &tools, int frame, int selected, int source, bool &preview) {
         QDialog dialog(parent);
         dialog.setWindowTitle("Video tracks");
@@ -86,6 +140,8 @@ namespace acmxvk::timeline {
         auto *start = field("Start");
         auto *in = field("In");
         auto *out = field("Out (exclusive)");
+        auto *speed = new QPushButton("Speed...");
+        fields->addWidget(speed);
         auto *mask = new QPushButton("Mask...");
         mask->setToolTip("Draw a mask or use this video's alpha channel.");
         fields->addWidget(mask);
@@ -111,6 +167,8 @@ namespace acmxvk::timeline {
         };
         const auto label = [&](const VideoClip &c) {
             auto text = QString("V%1    %2 - %3    /    %4 frames    /    %5").arg(c.lane).arg(c.start).arg(c.end() - 1).arg(c.frames()).arg(QFileInfo(project.media[c.source].path).fileName());
+            if (c.timing.active())
+                text += "    /    " + c.timing.label();
             if (c.mask.active())
                 text += "    /    " + c.mask.shape;
             if (c.source_alpha)
@@ -132,6 +190,7 @@ namespace acmxvk::timeline {
             start->setValue(c.start);
             in->setValue(c.in);
             out->setValue(c.out);
+            speed->setEnabled(c.frames() > 0);
         };
         const auto update = [&] {
             const int i = list->currentRow();
@@ -140,8 +199,13 @@ namespace acmxvk::timeline {
             auto &c = clips[i];
             c.lane = lane->currentIndex() + 2;
             c.start = start->value();
+            if (c.in != in->value())
+                c.timing.low = 0;
+            if (c.out != out->value())
+                c.timing.high = 0;
             c.in = in->value();
             c.out = out->value();
+            speed->setEnabled(c.frames() > 0);
             list->item(i)->setText(label(c));
             validate();
         };
@@ -149,6 +213,14 @@ namespace acmxvk::timeline {
         for (auto *spin : {start, in, out})
             QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), &dialog, update);
         QObject::connect(list, &QListWidget::currentRowChanged, &dialog, select);
+        QObject::connect(speed, &QPushButton::clicked, &dialog, [&] {
+            const int i = list->currentRow();
+            if (i < 0)
+                return;
+            auto &c = clips[i];
+            if (edit_speed(&dialog, c.timing, c.in, c.out, project.fps, 1, project.fps * 86400 - c.start, false))
+                update();
+        });
         QObject::connect(mask, &QPushButton::clicked, &dialog, [&] {
             const int i = list->currentRow();
             if (i < 0)

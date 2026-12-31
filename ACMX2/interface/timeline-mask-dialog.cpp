@@ -231,12 +231,12 @@ namespace acmxvk::timeline {
         int source = 0, sample = 0;
         if (overlay) {
             source = overlay->source;
-            sample = overlay->in + qBound(0, frame - overlay->start, std::max(0, overlay->frames() - 1));
+            sample = overlay->source_frame(qBound(0, frame - overlay->start, std::max(0, overlay->frames() - 1)));
         } else {
             frame = qBound(0, frame, project.frames() - 1);
             const int index = project.at(frame);
             source = project.clips[index].source;
-            sample = project.clips[index].in + frame - project.start(index);
+            sample = project.clips[index].source_frame(frame - project.start(index));
         }
         const int seek = std::max(0, sample / project.fps - 1);
         auto scale = project.processing.scale_filter(size);
