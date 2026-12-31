@@ -155,6 +155,22 @@ namespace acmxvk::timeline {
         QJsonObject json(const QString &directory) const;
     };
 
+    struct KeyframeParameter {
+        QString name, title;
+        double minimum, maximum, step, initial;
+        QString hint;
+        double default_value(const Project &project, const Clip &clip) const;
+    };
+    QVector<KeyframeParameter> keyframe_parameters(const Project &project, const Clip &clip, QString &error);
+
+    struct LaneRange {
+        double low, high;
+        double fraction(double value) const;
+        double value(double fraction) const;
+    };
+    LaneRange lane_range(const KeyframeParameter &parameter, const Project &project, bool full);
+    int constrain_key(const Curve &curve, int original, int requested, int frames);
+
     struct Tools {
         QString acmxvk;
         QString assets;

@@ -14,7 +14,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 
 - [x] **Deep Dream per clip** — Choose a model, layer, iterations, strength and temporal feedback for each section.
 - [x] **Keyframe animation** — Animate shader uniforms, effect strength, audio sensitivity and shader speed.
-- [ ] **Shader automation lanes** — Edit parameter curves directly on the timeline.
+- [x] **Shader automation lanes** — Edit parameter curves directly on the timeline.
 - [ ] **Effect presets** — Save and reuse shader chains, DNN settings and processing options.
 - [ ] **Transitions** — Add crossfades, wipes, dissolves and GPU shader transitions between clips.
 - [ ] **Shader morphing** — Blend gradually between two shader chains.

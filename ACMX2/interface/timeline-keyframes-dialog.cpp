@@ -1,5 +1,4 @@
 #include "timeline-editor.hpp"
-#include "shader-manifest.hpp"
 #include <QtWidgets>
 
 namespace acmxvk::timeline {
@@ -7,26 +6,8 @@ namespace acmxvk::timeline {
         const auto &clip = project.clips[index];
         Keyframes edit = clip.animation;
         const int start = project.start(index);
-        struct Parameter {
-            QString name, title;
-            double minimum, maximum, step, initial;
-            QString hint;
-        };
-        QVector<Parameter> params{
-            {"strength", "Effect strength", 0, 1, 0.05, 1, "0 shows the original frame. 1 shows the complete effect chain."},
-            {"speed", "Shader speed", -100, 100, 0.1, project.processing.speed, "1 runs at normal speed. 0 pauses shader time. Negative values reverse it."},
-            {"sensitivity", "Audio sensitivity", 0.1, 5, 0.1, project.reactivity.sensitivity, project.reactivity.source == "off" ? "Enable audio reactivity in Timeline Properties to use this curve." : "Scales the audio response of reactive shaders."},
-            {"dream_strength", "Deep Dream strength", 0.0001, 10, 0.01, clip.dream.strength, clip.dream.enabled ? "Controls the gradient ascent step for each frame." : "Enable Deep Dream on this clip to use this curve."}};
-        QList<acmx2::CustomUniformDefinition> uniforms;
         QString error;
-        if (acmx2::load_custom_uniforms(project.library, uniforms, error)) {
-            for (const auto &u : uniforms)
-                params.append(Parameter{"uniform." + u.name, u.name, u.minimum, u.maximum, u.step, u.value, "Custom float from library.json. Only shaders using this uniform will respond."});
-        }
-        for (const auto &name : edit.curves.keys()) {
-            if (std::none_of(params.cbegin(), params.cend(), [&](const auto &p) { return p.name == name; }))
-                params.append(Parameter{name, name.mid(8), 0, 0, 0, 0, "Missing from this library. Restore the original library or clear this parameter."});
-        }
+        const auto params = keyframe_parameters(project, clip, error);
 
         QDialog dialog(parent);
         dialog.setWindowTitle(QString("Clip %1  /  Keyframes").arg(index + 1));
@@ -95,7 +76,7 @@ namespace acmxvk::timeline {
         right->addWidget(help);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         root->addWidget(buttons);
-        const auto current = [&]() -> const Parameter & { return params.at(parameters->currentRow()); };
+        const auto current = [&]() -> const KeyframeParameter & { return params.at(parameters->currentRow()); };
         const auto update_frame = [&] {
             const auto &p = current();
             const int f = time->value();

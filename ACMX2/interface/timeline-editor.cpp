@@ -1,6 +1,7 @@
 #include "timeline-editor.hpp"
 #include "deep-dream-settings.hpp"
 #include "shader-manifest.hpp"
+#include "timeline-automation.hpp"
 #include "timeline-playback.hpp"
 #include "timeline-preview.hpp"
 #include "timeline-waveform.hpp"
@@ -30,13 +31,32 @@ namespace acmxvk::timeline {
 
         class LaneScroll : public QScrollArea {
           public:
-            QSize sizeHint() const override { return QSize(420, widget() ? widget()->height() + 26 : 220); }
+            QSize sizeHint() const override { return QSize(420, widget() ? std::min(460, widget()->height() + 26) : 220); }
             void follow(int x) { ensureVisible(x, verticalScrollBar()->value() + viewport()->height() / 2, 20, 0); }
         };
 
         class Tracks : public QWidget {
+            // Pin the ruler to the viewport while audio and automation scroll
+            // underneath. Local pointer coordinates still use the track scale.
+            class Ruler : public QWidget {
+                Tracks &tracks;
+
+              public:
+                explicit Ruler(Tracks &owner) : QWidget(&owner), tracks(owner) {
+                    setFixedHeight(31);
+                    setMouseTracking(true);
+                    setObjectName("timelineRuler");
+                }
+                void paintEvent(QPaintEvent *event) override { tracks.paint_ruler(event); }
+                void mousePressEvent(QMouseEvent *event) override { tracks.mousePressEvent(event); }
+                void mouseMoveEvent(QMouseEvent *event) override { tracks.mouseMoveEvent(event); }
+                void mouseReleaseEvent(QMouseEvent *event) override { tracks.mouseReleaseEvent(event); }
+            };
+
           public:
             const Project &project;
+            AutomationLanes *automation = new AutomationLanes(project, this);
+            QWidget *ruler = new Ruler(*this);
             QHash<QString, QPixmap> thumbnails;
             WaveformCache waveforms;
             PreviewCache previews;
@@ -62,6 +82,9 @@ namespace acmxvk::timeline {
             void fit(int width, int zoom) {
                 scale = double(std::max(1, width - 10)) * zoom / (100.0 * std::max(1, project.frames()));
                 setFixedWidth(std::max(width, qRound(project.frames() * scale) + 10));
+                ruler->setFixedWidth(this->width());
+                automation->setFixedWidth(this->width());
+                automation->set_view(head, scale);
                 update();
             }
 
@@ -215,22 +238,7 @@ namespace acmxvk::timeline {
                     p.drawText(rect(), Qt::AlignCenter, "Drop videos here or add media to begin");
                     return;
                 }
-                const int tick = std::max(1, int(std::ceil(124 / (project.fps * scale)))) * project.fps;
-                for (int i = frame(event->rect().left()) / tick * tick; i <= project.frames() && i * scale < event->rect().right(); i += tick) {
-                    const int x = qRound(i * scale);
-                    p.setPen(QColor("#58687a"));
-                    p.drawLine(x, 17, x, 29);
-                    p.setPen(QColor("#b2c0d1"));
-                    p.drawText(x + 5, 18, timecode(i, project.fps));
-                }
-                const auto indicator = [&](const Preview &span, QColor color) {
-                    const int left = qRound(span.first * scale);
-                    p.fillRect(left, 26, std::max(1, qRound(span.end * scale) - left), 4, color);
-                };
-                for (const auto &span : previews.ready)
-                    indicator(span, QColor("#62df9a"));
-                if (previews.busy())
-                    indicator(previews.active, QColor("#ffad52"));
+
                 int start = 0;
                 const QColor colors[] = {QColor("#245681"), QColor("#206065"), QColor("#5a467f"), QColor("#80434a"), QColor("#426239")};
                 for (int i = 0; i < project.clips.size(); ++i) {
@@ -319,6 +327,35 @@ namespace acmxvk::timeline {
                     p.setPen(QPen(QColor("#ffd36b"), 2));
                     p.drawRect(qRound(drop_frame * scale), extra_top + (drop_lane - 2) * extra_height, qRound(project.audio_clips[audio_drag].frames() * scale), extra_height - 4);
                 }
+                draw_guides(p, event);
+            }
+
+            void paint_ruler(QPaintEvent *event) {
+                QPainter p(ruler);
+                p.fillRect(ruler->rect(), QColor("#12161d"));
+                if (project.clips.isEmpty())
+                    return;
+                p.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+                const int tick = std::max(1, int(std::ceil(124 / (project.fps * scale)))) * project.fps;
+                for (int i = frame(event->rect().left()) / tick * tick; i <= project.frames() && i * scale < event->rect().right(); i += tick) {
+                    const int x = qRound(i * scale);
+                    p.setPen(QColor("#58687a"));
+                    p.drawLine(x, 17, x, 29);
+                    p.setPen(QColor("#b2c0d1"));
+                    p.drawText(x + 5, 18, timecode(i, project.fps));
+                }
+                const auto indicator = [&](const Preview &span, QColor color) {
+                    const int left = qRound(span.first * scale);
+                    p.fillRect(left, 26, std::max(1, qRound(span.end * scale) - left), 4, color);
+                };
+                for (const auto &span : previews.ready)
+                    indicator(span, QColor("#62df9a"));
+                if (previews.busy())
+                    indicator(previews.active, QColor("#ffad52"));
+                draw_guides(p, event);
+            }
+
+            void draw_guides(QPainter &p, QPaintEvent *event) {
                 const auto &markers = project.beat_markers;
                 if (!markers.isEmpty()) {
                     const QColor color(project.peak_markers ? "#f39ade" : "#ffce64");
@@ -437,6 +474,9 @@ namespace acmxvk::timeline {
             Tracks *tracks = new Tracks(project);
             LaneScroll *scroll = new LaneScroll;
             QLabel *audio_labels[2] = {new QLabel("A2"), new QLabel("A3")};
+            QWidget *gutter = new QWidget;
+            QWidget *headers = new QWidget(gutter);
+            QLabel *time_header = new QLabel("TIME", gutter);
             QSlider *zoom = new QSlider(Qt::Horizontal);
             QLabel *clock = new QLabel;
             QGroupBox *viewer = new QGroupBox("Source monitor");
@@ -498,6 +538,7 @@ namespace acmxvk::timeline {
             void snapshot();
             void restore(QVector<State> &from, QVector<State> &to);
             void refresh();
+            void layout_tracks(bool reveal);
             void select(int pos, bool decode = true);
             void jump_marker(bool forward);
             void load_library();
@@ -916,21 +957,29 @@ namespace acmxvk::timeline {
             next_marker = button(edit, ">", [this] { jump_marker(true); }, QKeySequence("Alt+Right"));
             previous_marker->setToolTip("Previous marker (Alt+Left)");
             next_marker->setToolTip("Next marker (Alt+Right)");
+            auto *automation = tracks->automation;
+            auto *toggle = new QPushButton("Automation");
+            toggle->setAutoDefault(false);
+            toggle->setCheckable(true);
+            toggle->setStyleSheet("QPushButton:checked {background:#245681; border-color:#5d92c9;}");
+            toggle->setToolTip("Show or hide editable keyframe curves below the audio tracks.");
+            edit->addWidget(toggle);
+            connect(toggle, &QPushButton::toggled, automation, &AutomationLanes::set_expanded);
             edit->addStretch();
             edit->addWidget(new QLabel("Zoom"));
             zoom->setRange(100, 5000);
             zoom->setMaximumWidth(160);
             edit->addWidget(zoom);
             button(edit, "Fit", [this] { zoom->setValue(100); });
+            root->addWidget(automation->controls);
             auto *lanes = row(root);
-            auto *gutter = new QWidget;
-            gutter->setFixedWidth(34);
-            auto *headers = new QWidget(gutter);
-            headers->setFixedSize(34, Tracks::extra_top + 2 * Tracks::extra_height);
             auto *labels = new QVBoxLayout(headers);
             labels->setContentsMargins(0, 0, 0, 0);
             labels->setSpacing(0);
-            for (const auto &entry : QList<QPair<QString, int>>{{"TIME", 31}, {"V1", 62}, {"FX", 39}, {"A1", Tracks::audio_height}}) {
+            time_header->setAlignment(Qt::AlignCenter);
+            time_header->setStyleSheet("background:#141820;");
+            labels->addSpacing(31);
+            for (const auto &entry : QList<QPair<QString, int>>{{"V1", 62}, {"FX", 39}, {"A1", Tracks::audio_height}}) {
                 auto *label = new QLabel(entry.first);
                 label->setFixedHeight(entry.second);
                 label->setAlignment(Qt::AlignCenter);
@@ -941,9 +990,29 @@ namespace acmxvk::timeline {
                 label->setAlignment(Qt::AlignCenter);
                 labels->addWidget(label);
             }
-            labels->addStretch();
+            labels->addWidget(automation->labels);
             lanes->addWidget(gutter);
-            connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, headers, [headers](int value) { headers->move(0, -value); });
+            connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+                headers->move(0, -value);
+                tracks->ruler->move(0, value);
+            });
+            automation->layout_changed = [this](bool reveal) { layout_tracks(reveal); };
+            automation->begin_edit = [this] { stop_monitor(); };
+            automation->commit = [this](int index, int frame, const QString &name, const Curve &curve) {
+                const int pos = project.start(index) + frame;
+                if (project.clips.at(index).animation.curves.value(name) == curve) {
+                    select(pos);
+                    return;
+                }
+                snapshot();
+                auto &curves = project.clips[index].animation.curves;
+                if (curve.isEmpty())
+                    curves.remove(name);
+                else
+                    curves.insert(name, curve);
+                state.frame = pos;
+                refresh();
+            };
             scroll->setWidget(tracks);
             scroll->viewport()->setStyleSheet("background:#141820;");
             scroll->setMinimumHeight(155);
@@ -1098,6 +1167,24 @@ namespace acmxvk::timeline {
             refresh();
         }
 
+        void Editor::layout_tracks(bool reveal) {
+            auto *automation = tracks->automation;
+            const bool show_audio = !project.audio_clips.isEmpty();
+            for (auto *label : audio_labels)
+                label->setVisible(show_audio);
+            const int top = Tracks::extra_top + (show_audio ? 2 * Tracks::extra_height : 0);
+            automation->move(0, top);
+            const int extra = automation->isHidden() ? 0 : automation->height();
+            gutter->setFixedWidth(extra ? 192 : 34);
+            time_header->setFixedSize(gutter->width(), 31);
+            headers->setFixedSize(gutter->width(), top + extra);
+            tracks->setFixedHeight(top + extra);
+            scroll->setMaximumHeight(tracks->height() + 26);
+            scroll->updateGeometry();
+            if (reveal)
+                QTimer::singleShot(0, this, [this] { scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum()); });
+        }
+
         void Editor::refresh() {
             updating = true;
             // Markers are timeline positions. Keep them when video clips are
@@ -1133,12 +1220,8 @@ namespace acmxvk::timeline {
             }
             next_thumbnail();
             tracks->waveforms.refresh(project, tools.ffmpeg);
-            const bool show_audio = !project.audio_clips.isEmpty();
-            for (auto *label : audio_labels)
-                label->setVisible(show_audio);
-            tracks->setFixedHeight(Tracks::extra_top + (show_audio ? 2 * Tracks::extra_height : 0));
-            scroll->setMaximumHeight(tracks->height() + 26);
-            scroll->updateGeometry();
+            tracks->automation->refresh();
+            layout_tracks(false);
             bin->setCurrentRow(current >= 0 && current < bin->count() ? current : bin->count() - 1);
             tracks->fit(scroll->viewport()->width(), zoom->value());
             updating = false;
@@ -1148,6 +1231,7 @@ namespace acmxvk::timeline {
         }
 
         void Editor::load_library() {
+            tracks->automation->load_library();
             QStringList entries;
             QString error;
             shaders.clear();
@@ -1261,6 +1345,7 @@ namespace acmxvk::timeline {
             if (decode)
                 stop_monitor();
             tracks->head = state.frame = qBound(0, pos, std::max(0, project.frames() - 1));
+            tracks->automation->set_view(state.frame, tracks->scale);
             if (decode && !project.beat_markers.isEmpty()) {
                 const auto &markers = project.beat_markers;
                 const auto it = std::lower_bound(markers.cbegin(), markers.cend(), state.frame);
@@ -1369,8 +1454,12 @@ namespace acmxvk::timeline {
             }
             if (decoder) {
                 decoder->disconnect(this);
-                decoder->kill();
-                decoder->deleteLater();
+                if (decoder->state() == QProcess::NotRunning) {
+                    decoder->deleteLater();
+                } else {
+                    connect(decoder, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), decoder, &QObject::deleteLater);
+                    decoder->kill();
+                }
                 decoder = nullptr;
             }
         }

@@ -14,6 +14,40 @@
 
 using namespace acmxvk::timeline;
 
+static bool test_automation() {
+    QTemporaryDir temp;
+    QFile manifest(temp.filePath("library.json"));
+    if (!manifest.open(QIODevice::WriteOnly))
+        return false;
+    manifest.write(R"({"shaders":[],"custom_uniforms":{"amount":{"minimum":-8,"maximum":4,"step":0.25,"value":1.5}}})");
+    manifest.close();
+    Project p;
+    p.library = temp.path();
+    p.clips.append(Clip{0, 5, 45});
+    p.clips.append(Clip{0, 50, 80});
+    auto &first = p.clips[0];
+    auto &second = p.clips[1];
+    first.animation.curves["speed"] = {{0, -4}, {8, 1}, {20, 2}};
+    second.animation.curves["speed"] = {{12, 12}};
+    second.dream.strength = 0.8;
+    QString error;
+    const auto params = keyframe_parameters(p, first, error);
+    if (params.size() != 5 || params.last().name != "uniform.amount" || !error.isEmpty())
+        return false;
+    const auto uniform = lane_range(params.last(), p, false);
+    if (uniform.value(-1) != -8 || uniform.value(2) != 4 || uniform.value(0.5) != -2 || uniform.fraction(1) != 0.75)
+        return false;
+    const auto speed = lane_range(params[1], p, false);
+    const auto full = lane_range(params[1], p, true);
+    if (speed.low != -4 || speed.high != 12 || full.low != -100 || full.high != 100)
+        return false;
+    if (lane_range(params[3], p, false).high != 0.8 || params[3].default_value(p, second) != 0.8)
+        return false;
+    const auto &curve = first.animation.curves["speed"];
+    return constrain_key(curve, 8, -10, 40) == 1 && constrain_key(curve, 8, 30, 40) == 19 &&
+           constrain_key(curve, 6, 12, 40) == 7 && constrain_key(curve, 20, 90, 40) == 39 && constrain_key({}, 0, 1, 1) == 0;
+}
+
 static bool test_keyframes() {
     Project p;
     p.media.append(Media{"movie.mkv", 10, true});
@@ -353,6 +387,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_automation())
+        return 41;
     if (!test_keyframes())
         return 39;
     if (!test_dream())

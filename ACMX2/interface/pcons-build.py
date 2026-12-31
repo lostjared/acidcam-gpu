@@ -139,6 +139,7 @@ app = project.QtProgram(
         "timeline-output.cpp",
         "timeline-properties.cpp",
         "timeline-editor.cpp",
+        "timeline-automation.cpp",
         "timeline-keyframes.cpp",
         "timeline-keyframes-dialog.cpp",
         "timeline-playback.cpp",

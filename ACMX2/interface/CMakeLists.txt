@@ -138,6 +138,7 @@ set(LAUNCHER_GUI_HEADERS
     syntax.hpp
     timeline.hpp
     timeline-editor.hpp
+    timeline-automation.hpp
     timeline-playback.hpp
     timeline-preview.hpp
     timeline-waveform.hpp
@@ -183,6 +184,7 @@ set(LAUNCHER_GUI_SOURCES
     timeline-output.cpp
     timeline-properties.cpp
     timeline-editor.cpp
+    timeline-automation.cpp
     timeline-keyframes.cpp
     timeline-keyframes-dialog.cpp
     timeline-playback.cpp

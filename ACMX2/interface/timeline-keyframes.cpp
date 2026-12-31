@@ -1,4 +1,5 @@
 #include "timeline.hpp"
+#include "shader-manifest.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <algorithm>
@@ -6,6 +7,69 @@
 #include <limits>
 
 namespace acmxvk::timeline {
+    QVector<KeyframeParameter> keyframe_parameters(const Project &project, const Clip &clip, QString &error) {
+        QVector<KeyframeParameter> params{
+            {"strength", "Effect strength", 0, 1, 0.05, 1, "0 shows the original frame. 1 shows the complete effect chain."},
+            {"speed", "Shader speed", -100, 100, 0.1, project.processing.speed, "1 runs at normal speed. 0 pauses shader time. Negative values reverse it."},
+            {"sensitivity", "Audio sensitivity", 0.1, 5, 0.1, project.reactivity.sensitivity, project.reactivity.source == "off" ? "Enable audio reactivity in Timeline Properties to use this curve." : "Scales the audio response of reactive shaders."},
+            {"dream_strength", "Deep Dream strength", 0.0001, 10, 0.01, clip.dream.strength, clip.dream.enabled ? "Controls the gradient ascent step for each frame." : "Enable Deep Dream on this clip to use this curve."}};
+        QList<acmx2::CustomUniformDefinition> uniforms;
+        if (acmx2::load_custom_uniforms(project.library, uniforms, error)) {
+            for (const auto &u : uniforms)
+                params.append(KeyframeParameter{"uniform." + u.name, u.name, u.minimum, u.maximum, u.step, u.value, "Custom float from library.json. Only shaders using this uniform will respond."});
+        }
+        for (const auto &name : clip.animation.curves.keys()) {
+            if (std::none_of(params.cbegin(), params.cend(), [&](const auto &p) { return p.name == name; }))
+                params.append(KeyframeParameter{name, name.mid(8), 0, 0, 0, 0, "Missing from this library. Restore the original library or clear this parameter."});
+        }
+        return params;
+    }
+
+    double KeyframeParameter::default_value(const Project &project, const Clip &clip) const {
+        if (name == "speed")
+            return project.processing.speed;
+        if (name == "sensitivity")
+            return project.reactivity.sensitivity;
+        if (name == "dream_strength")
+            return clip.dream.strength;
+        return initial;
+    }
+
+    double LaneRange::fraction(double v) const { return std::clamp((v - low) / (high - low), 0.0, 1.0); }
+    double LaneRange::value(double f) const { return std::clamp(low + (high - low) * std::clamp(f, 0.0, 1.0), low, high); }
+
+    LaneRange lane_range(const KeyframeParameter &parameter, const Project &project, bool full) {
+        LaneRange range{parameter.minimum, parameter.maximum};
+        if (full || (parameter.name != "speed" && parameter.name != "dream_strength"))
+            return range;
+        // Keep small changes visible without clipping large values on other clips.
+        const bool speed = parameter.name == "speed";
+        range = speed ? LaneRange{-2, 2} : LaneRange{parameter.minimum, 0.2};
+        const auto include = [&](double v) {
+            range.low = std::min(range.low, v);
+            range.high = std::max(range.high, v);
+        };
+        for (const auto &clip : project.clips) {
+            include(parameter.default_value(project, clip));
+            const auto curve = clip.animation.curves.constFind(parameter.name);
+            if (curve != clip.animation.curves.cend())
+                for (double v : curve.value())
+                    include(v);
+        }
+        return range;
+    }
+
+    int constrain_key(const Curve &curve, int original, int requested, int frames) {
+        // Dragging a point never replaces or crosses its neighbours.
+        int first = 0, last = frames - 1;
+        auto next = curve.upperBound(original);
+        if (next != curve.cend())
+            last = next.key() - 1;
+        auto current = curve.lowerBound(original);
+        if (current != curve.cbegin())
+            first = std::prev(current).key() + 1;
+        return std::clamp(requested, first, last);
+    }
     double sample(const Curve &curve, int frame) {
         Q_ASSERT(!curve.isEmpty());
         auto right = curve.lowerBound(frame);
