@@ -898,6 +898,33 @@ static bool test_shader_morph() {
     return !c.morphing() && check_effect_assets(c, p.library, {}).isEmpty();
 }
 
+static bool test_region_export() {
+    Project p;
+    p.media.append(Media{"take.mkv", 10, true, QSize(3840, 2160)});
+    p.clips = {Clip{0, 10, 70}, Clip{0, 90, 150}, Clip{0, 0, 30}};
+    p.clips[0].shaders = {"test.comp.spv"};
+    p.clips[0].transition = {"fade", 12};
+    p.processing.speed = 1.5;
+    p.size = QSize(3840, 2160);
+    p.output.container = "mkv";
+    p.output.encoder = "ffv1";
+    p.output.rate = "default";
+    p.output.audio = "flac";
+    p.output.warning = true;
+    const TimelineMark region{"Chorus", 50, 64};
+    p.marks.append(region);
+    const auto before = p.json(".");
+    const auto job = p.range(region.first, region.end - region.first);
+    if (job.frames() != 14 || job.timeline_offset != 50 || job.size != p.size || job.fps != p.fps ||
+        !job.output.validate().isEmpty() || job.output.json() != p.output.json() || job.processing.json() != p.processing.json() || !job.marks.isEmpty())
+        return false;
+    if (job.clips.size() != 2 || job.clips[0].span() != 0 || job.clips[0].transition.offset != 2 ||
+        job.clips[0].initial_time != 2.5 || job.clips[1].in != 92 || job.clips[1].out != 106)
+        return false;
+    const auto last = p.range(p.frames() - 1, 1);
+    return last.frames() == 1 && last.clips.size() == 1 && last.clips.first().in == 29 && p.json(".") == before;
+}
+
 static bool test_transitions() {
     QTemporaryDir temp;
     const auto source = temp.filePath("video.y4m");
@@ -1274,6 +1301,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_region_export())
+        return 55;
     if (!test_marks())
         return 54;
     if (!test_relink())

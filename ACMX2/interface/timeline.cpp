@@ -247,7 +247,8 @@ namespace acmxvk::timeline {
                     t.offset += std::max(0, first - next);
                     t.frames = overlap;
                 }
-                if (!c.animation.curves.isEmpty()) {
+                // Even without keyframes a shader's clock runs from the original clip start.
+                if (c.has_shaders() || !c.animation.curves.isEmpty()) {
                     c.initial_time += c.animation.elapsed(skip, processing.speed, fps);
                     c.animation = c.animation.slice(skip, c.frames());
                 }
@@ -1192,7 +1193,7 @@ namespace acmxvk::timeline {
             error = process_cut(c, input, id, label, react, i == 0 && settings.warning, video);
             if (!error.isEmpty())
                 return error;
-            // Keep the processed tail for the next boundary. A preview that
+            // Keep the processed tail for the next boundary. A range that
             // starts inside a transition has no standalone first segment.
             const int length = video_frames - c.transition.frames;
             const auto outgoing = video;
@@ -1225,7 +1226,9 @@ namespace acmxvk::timeline {
             if (!length)
                 continue;
             videos += "file " + video.toLatin1() + "\nduration " + seconds(length, project.fps).toLatin1() + "\n";
-            if (any_audio)
+            // A range starting in a transition may have only the warning
+            // card in segment zero. Its silence is added at the final mux.
+            if (any_audio && c.span())
                 audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.span(), project.fps).toLatin1() + "\n";
         }
         if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)) || (source_reaction && !write("analysis.txt", analysis)))

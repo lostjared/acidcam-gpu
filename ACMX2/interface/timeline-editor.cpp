@@ -1055,7 +1055,12 @@ namespace acmxvk::timeline {
             QPushButton *cached_play = nullptr;
             bool autoplay = false;
             bool pending_preview = false;
-            QString pending_export;
+            struct Export {
+                Project job;
+                QString destination;
+                QString region;
+            };
+            std::optional<Export> pending_export;
             bool playing = false;
             bool exporting = false;
             std::atomic_bool cancelled{false};
@@ -1085,8 +1090,8 @@ namespace acmxvk::timeline {
             enum class PreviewMode { Automatic, FromPlayhead, Cached };
             void request_preview(PreviewMode mode);
             void play_cached();
-            void export_project();
-            void start_job(const Project &job, const QString &destination, bool preview);
+            void export_project(bool region = false);
+            void start_job(const Project &job, const QString &destination, bool preview, const QString &region = {});
             void preview_finished(const QString &error);
             void mark_dirty();
             void autosave();
@@ -1178,6 +1183,8 @@ namespace acmxvk::timeline {
                 refresh();
                 status->setText("Timeline properties updated. Save to keep them with this project.");
             });
+            button(top, "Render region...", [this] { export_project(true); }, QKeySequence("Ctrl+Shift+R"))
+                ->setToolTip("Export the selection, a named region or an exact frame range (Ctrl+Shift+R).");
             export_video = button(top, "Render...", [this] { export_project(); });
             export_video->setStyleSheet("background:#9b352f; border:1px solid #f27866; font-weight:bold;");
             auto *panes = new QSplitter(Qt::Horizontal);
@@ -1970,7 +1977,7 @@ namespace acmxvk::timeline {
             set(size, QString("%1x%2").arg(project.size.width()).arg(project.size.height()));
             set(fps, QString::number(project.fps));
             export_video->setText("Render " + project.output.container.toUpper() + "...");
-            export_video->setToolTip(project.output.encoder + " / " + project.output.audio);
+            export_video->setToolTip("Render the full timeline   /   " + project.output.encoder + " / " + project.output.audio);
             const int current = bin->currentRow();
             bin->clear();
             for (const auto &m : project.media) {
@@ -2428,10 +2435,10 @@ namespace acmxvk::timeline {
             autoplay = false;
             cached_play->setEnabled(previews.find(state.frame) != nullptr);
             tracks->update();
-            if (!pending_export.isEmpty()) {
-                const QString destination = pending_export;
-                pending_export.clear();
-                start_job(project, destination, false);
+            if (pending_export) {
+                auto request = std::move(*pending_export);
+                pending_export.reset();
+                start_job(request.job, request.destination, false, request.region);
                 return;
             }
             if (pending_preview) {
@@ -2455,7 +2462,7 @@ namespace acmxvk::timeline {
                 play_cached();
         }
 
-        void Editor::export_project() {
+        void Editor::export_project(bool region) {
             if (exporting || project.clips.isEmpty()) {
                 status->setText("Add a video before rendering.");
                 return;
@@ -2467,7 +2474,21 @@ namespace acmxvk::timeline {
                 return;
             }
             const auto &out = project.output;
-            QString destination = QFileDialog::getSaveFileName(this, "Render timeline to a new " + out.container.toUpper(), {}, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
+            Export request{project, {}, {}};
+            QString suggested;
+            if (region) {
+                TimelineMark range{{}, tracks->range_first, tracks->range_end};
+                if (!choose_render_region(this, project, state.frame, range))
+                    return;
+                const int count = range.end - range.first;
+                request.job = project.range(range.first, count);
+                request.region = range.name + "  /  " + timecode(range.first, project.fps) + " to " + timecode(range.end, project.fps)
+                                 + QString(" (Out excluded)  /  %1 frame%2").arg(count).arg(count == 1 ? "" : "s");
+                suggested = QString("region-%1-%2.%3").arg(range.first).arg(range.end).arg(out.container);
+            }
+            const QString title = region ? "Render region to a new " : "Render timeline to a new ";
+            auto &destination = request.destination;
+            destination = QFileDialog::getSaveFileName(this, title + out.container.toUpper(), suggested, out.encoder + " video (*." + out.container + ")", nullptr, QFileDialog::DontConfirmOverwrite);
             if (destination.isEmpty())
                 return;
             if (!destination.endsWith("." + out.container, Qt::CaseInsensitive))
@@ -2478,26 +2499,28 @@ namespace acmxvk::timeline {
             show_log();
             // Let the preview release the GPU and its scratch files first.
             if (previews.busy()) {
-                pending_export = destination;
+                pending_export = std::move(request);
                 cancelled = true;
                 cancel->setEnabled(false);
                 status->setText("Stopping preview before export...");
                 return;
             }
-            start_job(project, destination, false);
+            start_job(request.job, destination, false, request.region);
         }
 
-        void Editor::start_job(const Project &job, const QString &destination, bool preview) {
+        void Editor::start_job(const Project &job, const QString &destination, bool preview, const QString &region) {
             cancelled = false;
             status->setText(preview ? "Preparing background preview..." : "Checking media...");
             console->append("\n[" + QTime::currentTime().toString("HH:mm:ss") + "] " + (preview ? "Preview" : "Render") + "  /  " + destination);
+            if (!region.isEmpty())
+                console->append("Region  /  " + region);
             progress->setRange(0, 0);
             progress->reset();
             progress->show();
             cancel->setEnabled(true);
             cancel->show();
             auto *watch = new QFutureWatcher<QString>(this);
-            connect(watch, &QFutureWatcher<QString>::finished, this, [this, preview, destination, watch] {
+            connect(watch, &QFutureWatcher<QString>::finished, this, [this, preview, destination, region, watch] {
                 progress->hide();
                 cancel->hide();
                 const QString result = watch->result();
@@ -2524,7 +2547,7 @@ namespace acmxvk::timeline {
                     status->setToolTip(destination);
                     QMessageBox done(QMessageBox::Information, "Render complete", "Your video has been saved.", QMessageBox::Ok, console->isVisible() ? console->window() : this);
                     done.setTextFormat(Qt::PlainText);
-                    done.setInformativeText(QDir::toNativeSeparators(destination));
+                    done.setInformativeText((region.isEmpty() ? QString() : region + "\n") + QDir::toNativeSeparators(destination));
                     auto *folder = done.addButton("Open folder", QMessageBox::ActionRole);
                     done.setDefaultButton(QMessageBox::Ok);
                     done.exec();

@@ -144,15 +144,17 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    background. **Save** writes a separate `.acmxtimeline` JSON file.
    It stores paths relative to the project when possible. Keep the referenced
    videos, compiled library, and model files available when reopening it.
-7. **Render** shows the chosen container, initially **Render MP4**. Choose a
-   new filename. The editor tests the export settings with a short encode,
+7. **Render MP4** (or the chosen container) exports the full timeline.
+   Use [**Render region**](#render-a-region) to export a shorter section.
+   Choose a new filename. The editor tests the export settings with a short encode,
    then runs ACMXVK headlessly for each processed section. Cancel removes
    the intermediate files.
 
 V1 holds the main sequence. Stack clips on V2 and V3, or use adjustment
 layers to apply effects across cuts. A1 carries linked source audio.
 A2 and A3 hold independent audio clips.
-Shader time and history restart at each cut and at the start of a preview.
+Shader time and history restart at each cut. Previews and region exports
+start the shader clock at the selected position with fresh texture history.
 Projects support up to 24 hours. Allow disk space beside the destination for
 lossless FFV1 intermediates, which can be substantially larger than the input.
 
@@ -330,7 +332,7 @@ regions and markers that are too close together to read at the current zoom.
   With no selection, the editor uses the current clip. Adjust **In** and
   **Out** in frames before accepting. Out is the first frame after the region.
 - Click a purple marker to jump there. Click a teal region to select its
-  full range for **Random FX** or **Adjustment layers**. Double-click a
+  full range for **Render region**, **Random FX** or **Adjustment layers**. Double-click a
   label to change its name or timing.
 - **Alt+Left** and **Alt+Right** visit named markers, region starts and
   detected beats or peaks. Clearing detected markers leaves labels intact.
@@ -338,6 +340,23 @@ regions and markers that are too close together to read at the current zoom.
 Labels stay at their timeline positions when clips move. Shortening the
 timeline clips regions at its new end and removes labels starting beyond
 it. **Undo** restores them. Labels appear only in the editor.
+
+### Render a region
+
+1. Shift-drag the time ruler or click a teal region. Press **Ctrl+Shift+R**
+   or click **Render region...**. With no selection, the dialog starts
+   with the current V1 clip.
+2. Pick a named region from **Range** or edit **In frame** and **Out**
+   directly. Out is excluded. For example, In 85 and Out 161 export
+   frames 85 through 160, a total of 76 frames.
+3. Check the duration and output settings, then click **Choose file...**.
+   The editor renders a copy of the range using **Timeline Properties**.
+   The project, ruler selection and playhead stay in place.
+
+The export keeps the timing of transitions, keyframes, layers and audio.
+Effects that depend on previous frames can look different near the start
+because processing begins at In. If enabled, the photosensitivity warning
+adds four seconds before the selected frames.
 
 ### Timeline Properties
 
