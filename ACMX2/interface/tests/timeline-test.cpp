@@ -183,10 +183,9 @@ static bool test_keyframes() {
     return !copy.read({{"unknown", QJsonArray{QJsonArray{0, 1}}}}, 1) && !copy.read({{"speed", QJsonArray{QJsonArray{0, 1}, QJsonArray{0, 2}}}}, 1);
 }
 
-static bool test_dream() {
-    QTemporaryDir temp;
-    // A tiny uncompressed source lets the real project loader probe both clips.
-    QFile source(temp.filePath("video.y4m"));
+// A tiny uncompressed source lets the real project loader probe edits.
+static bool write_video(const QString &path) {
+    QFile source(path);
     if (!source.open(QIODevice::WriteOnly))
         return false;
     source.write("YUV4MPEG2 W16 H16 F30:1 Ip A1:1 C420jpeg\n");
@@ -195,8 +194,96 @@ static bool test_dream() {
         source.write(QByteArray(384, '\0'));
     }
     source.close();
+    return true;
+}
+
+static bool test_transitions() {
+    QTemporaryDir temp;
+    const auto source = temp.filePath("video.y4m");
+    if (!write_video(source))
+        return false;
+    Project p;
+    p.media.append(Media{source, 0.2, true, QSize(16, 16)});
+    p.clips = {Clip{0, 0, 6}, Clip{0, 0, 6}, Clip{0, 0, 6}};
+    p.clips[0].transition = {"fade", 3};
+    p.clips[1].transition = {"wipeleft", 2, true};
+    p.clips[2].animation.curves["strength"] = {{0, 0.2}};
+    if (p.frames() != 13 || p.start(1) != 3 || p.start(2) != 7 || p.at(2) != 0 || p.at(3) != 1 || p.at(7) != 2 || p.at(13) != -1)
+        return false;
+    if (!p.validate_transitions().isEmpty() || p.transition_limit(1) != 2 || p.transition_limit(2) != 0)
+        return false;
+    QFile project(temp.filePath("joins.acmxtimeline"));
+    Project loaded;
+    const auto reload = [&](const Project &edit) {
+        if (!project.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        project.write(QJsonDocument(edit.json(temp.path())).toJson());
+        project.close();
+        return load(project.fileName(), loaded).isEmpty();
+    };
+    const auto saved = p.json(temp.path());
+    if (saved["version"].toInt() != 7 || !reload(p) || loaded.json(temp.path()) != saved)
+        return false;
+    Project bad = p;
+    bad.clips[1].transition.frames = 3;
+    if (reload(bad))
+        return false;
+    bad = p;
+    bad.clips.last().transition = {"fade", 2};
+    if (reload(bad))
+        return false;
+    bad = p;
+    bad.clips[0].transition.type = "unknown";
+    if (reload(bad) || loaded.json(temp.path()) != saved)
+        return false;
+    for (int start = 0; start < p.frames(); ++start) {
+        for (int n = 1; n <= p.frames() - start; ++n) {
+            auto part = p.range(start, n);
+            if (part.frames() != n || !part.validate_transitions(true).isEmpty() || part.at(0) < 0 || part.at(n) != -1)
+                return false;
+        }
+    }
+    const auto mid = p.range(3, 4).range(1, 1);
+    const auto &fade = mid.clips.first().transition;
+    if (mid.clips.size() != 2 || mid.at(0) != 1 || fade.duration() != 3 || fade.offset != 1 || fade.frames != 1)
+        return false;
+    const auto sound = mix_audio(mid, 0, 1).join(' ');
+    if (!sound.contains("afade=t=in:ss=0:ns=4800") || !sound.contains("afade=t=out:ss=0:ns=4800") || !sound.contains("asetpts=N+1600"))
+        return false;
+    Project muted = p;
+    muted.clips[1].mute = true;
+    if (!muted.audible(4, 1) || muted.audible(6, 1) || mix_audio(muted, 4, 1).join(' ').contains("afade=t=in"))
+        return false;
+    muted.audio_clips.append(AudioClip{"music.wav", 2, 2, 0, 8});
+    const auto mix = mix_audio(muted, 4, 2);
+    if (mix.count("music.wav") != 1 || !mix.join(' ').contains("atrim=start_sample=3200"))
+        return false;
+    PreviewCache cache;
+    cache.begin(preview_job(p, 4), {});
+    if (!cache.active.matches(p, {}))
+        return false;
+    p.clips[0].transition.type = "dissolve";
+    if (cache.active.matches(p, {}) || p.split(4) || !p.split(2) || p.frames() != 13 || p.clips[0].transition.frames || p.clips[1].transition.type != "dissolve")
+        return false;
+    if (!p.change_fps(60) || p.frames() != 26 || p.clips[1].transition.frames != 6)
+        return false;
+    for (const auto &item : transition_types()) {
+        for (bool gpu : {false, true}) {
+            const auto args = transition_arguments({item.first, 6, gpu}, 30, "a.mkv", 75, "b.mkv", 20).join(' ');
+            if (!args.contains((gpu ? "xfade_vulkan=transition=" : "xfade=transition=") + item.first) || args.contains("hwdownload") != gpu)
+                return false;
+        }
+    }
+    return true;
+}
+
+static bool test_dream() {
+    QTemporaryDir temp;
+    const auto source = temp.filePath("video.y4m");
+    if (!write_video(source))
+        return false;
     Project edit;
-    edit.media.append(Media{source.fileName(), 0.2, false, QSize(16, 16)});
+    edit.media.append(Media{source, 0.2, false, QSize(16, 16)});
     Clip c{0, 0, 6};
     auto &d = c.dream;
     d.model_file = temp.filePath("dream model.pt");
@@ -476,6 +563,8 @@ static bool test_waveform() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    if (!test_transitions())
+        return 43;
     if (!test_effect_presets())
         return 42;
     if (!test_automation())

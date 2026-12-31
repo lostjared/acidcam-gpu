@@ -16,7 +16,7 @@ Work through the checklist in order. Check off one feature at a time after verif
 - [x] **Keyframe animation** — Animate shader uniforms, effect strength, audio sensitivity and shader speed.
 - [x] **Shader automation lanes** — Edit parameter curves directly on the timeline.
 - [x] **Effect presets** — Save and reuse shader chains, DNN settings and processing options.
-- [ ] **Transitions** — Add crossfades, wipes, dissolves and GPU shader transitions between clips.
+- [x] **Transitions** — Add crossfades, wipes, dissolves and GPU shader transitions between clips.
 - [ ] **Shader morphing** — Blend gradually between two shader chains.
 - [ ] **Random effect generator** — Generate shader chains for selected timeline regions.
 - [ ] **Shader thumbnail browser** — Preview shaders on the current video frame.

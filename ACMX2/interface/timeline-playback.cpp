@@ -138,7 +138,7 @@ namespace acmxvk::timeline {
             const auto &clip = project.clips[i];
             const auto &media = proxy ? rendered : project.media[clip.source];
             const int offset = previous ? 0 : position - project.start(i);
-            const int count = proxy ? std::min(preview_start + preview_seconds * fps, end) - position : clip.frames() - offset;
+            const int count = proxy ? std::min(preview_start + preview_seconds * fps, end) - position : clip.span() - offset;
             segment->frames = count;
             const int start = proxy ? position - preview_start : clip.in + offset;
             const auto video_args = monitor_video_args(media.path, start, count, fps);

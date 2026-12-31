@@ -244,7 +244,7 @@ namespace acmxvk::timeline {
                 if (!result.existing && absolute >= start && absolute < end)
                     result = {lane, i, start, absolute - start, value_at(lane, pos.y()), false};
             }
-            start = end;
+            start += clip.span();
         }
         return result;
     }
@@ -336,14 +336,19 @@ namespace acmxvk::timeline {
             for (int j = 0; j < project.clips.size(); ++j) {
                 const auto &clip = project.clips[j];
                 const int first = start;
-                start += clip.frames();
-                const double left = first * scale, right = start * scale;
+                start += clip.span();
+                const double left = first * scale, right = (first + clip.frames()) * scale;
                 if (left > event->rect().right() + 6)
                     break;
                 if (right < event->rect().left() - 6)
                     continue;
                 const QRectF box(left, top + 1, right - left, row_height - 2);
-                painter.fillRect(box, QColor(head >= first && head < start ? "#1c293a" : "#161e2b"));
+                // Leave the outgoing curve and its editable handles visible
+                // through the overlap with the new clip.
+                const int overlap = j ? project.clips[j - 1].transition.frames : 0;
+                painter.fillRect(box.adjusted(overlap * scale, 0, 0, 0), QColor(head >= first && head < start ? "#1c293a" : "#161e2b"));
+                if (overlap)
+                    painter.fillRect(QRectF(left, top + 1, overlap * scale, row_height - 2), QColor(255, 175, 90, 28));
                 painter.setPen(QColor("#394960"));
                 painter.drawLine(box.topLeft(), box.bottomLeft());
                 painter.setPen(QColor("#2d3b4d"));

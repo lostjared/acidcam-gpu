@@ -82,7 +82,7 @@ namespace acmxvk::timeline {
     int Project::start(int index) const {
         int offset = 0;
         for (int i = 0; i < index; ++i)
-            offset += clips[i].frames();
+            offset += clips[i].span();
         return offset;
     }
 
@@ -90,9 +90,9 @@ namespace acmxvk::timeline {
         if (frame < 0)
             return -1;
         for (int i = 0; i < clips.size(); ++i) {
-            if (frame < clips[i].frames())
+            if (frame < clips[i].span())
                 return i;
-            frame -= clips[i].frames();
+            frame -= clips[i].span();
         }
         return -1;
     }
@@ -103,6 +103,9 @@ namespace acmxvk::timeline {
             return false;
         Clip right = clips[i];
         const int left_frames = frame - start(i);
+        if (i && left_frames <= clips[i - 1].transition.frames)
+            return false;
+        clips[i].transition = {};
         right.in += left_frames;
         right.animation = right.animation.slice(left_frames, right.frames());
         clips[i].animation = clips[i].animation.slice(0, left_frames);
@@ -123,6 +126,8 @@ namespace acmxvk::timeline {
             if (c.in >= c.out)
                 return false;
             c.animation = c.animation.retime(double(rate) / fps, c.frames());
+            if (c.transition.frames)
+                c.transition.frames = std::max(2, qRound(double(c.transition.frames) * rate / fps));
         }
         const auto convert = [&](int value) { return qRound(double(value) * rate / fps); };
         for (auto &clip : converted.audio_clips) {
@@ -133,7 +138,7 @@ namespace acmxvk::timeline {
             clip.fade_in = convert(clip.fade_in);
             clip.fade_out = convert(clip.fade_out);
         }
-        if (converted.frames() > 86400 * rate || !converted.validate_audio().isEmpty())
+        if (converted.frames() > 86400 * rate || !converted.validate_audio().isEmpty() || !converted.validate_transitions().isEmpty())
             return false;
         converted.beat_markers.clear();
         const int last = converted.frames() - 1;
@@ -156,17 +161,27 @@ namespace acmxvk::timeline {
         int offset = 0;
         for (Clip c : clips) {
             const int end = offset + c.frames();
+            const int next = offset + c.span();
             const int skip = std::max(0, first - offset);
             c.in += skip;
             c.out -= std::max(0, end - first - count);
             if (c.in < c.out) {
+                auto &t = c.transition;
+                const int overlap = std::min(end, first + count) - std::max(next, first);
+                if (overlap <= 0)
+                    t = {};
+                else if (overlap != t.frames) {
+                    t.original = t.duration();
+                    t.offset += std::max(0, first - next);
+                    t.frames = overlap;
+                }
                 if (!c.animation.curves.isEmpty()) {
                     c.initial_time += c.animation.elapsed(skip, processing.speed, fps);
                     c.animation = c.animation.slice(skip, c.frames());
                 }
                 part.clips.append(c);
             }
-            offset = end;
+            offset = next;
         }
         part.audio_clips.clear();
         const int end = part.timeline_offset + part.frames();
@@ -380,7 +395,12 @@ namespace acmxvk::timeline {
             if (edit.contains("dream"))
                 version = std::max(5, version);
             if (edit.contains("keyframes"))
-                version = 6;
+                version = std::max(6, version);
+            const auto &t = c.transition;
+            if (t.frames) {
+                version = 7;
+                edit["transition"] = QJsonObject{{"type", t.type}, {"frames", t.frames}, {"vulkan", t.vulkan}};
+            }
             edits.append(edit);
         }
         const auto &r = reactivity;
@@ -409,8 +429,8 @@ namespace acmxvk::timeline {
             return file.errorString();
         const auto obj = QJsonDocument::fromJson(file.readAll()).object();
         const int version = obj["version"].toInt();
-        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 6 || !obj["media"].isArray() || !obj["clips"].isArray())
-            return "Expected an ACMXVK timeline project (versions 1 through 6).";
+        if (obj["format"] != "acmxvk-timeline" || version < 1 || version > 7 || !obj["media"].isArray() || !obj["clips"].isArray())
+            return "Expected an ACMXVK timeline project (versions 1 through 7).";
         const QDir base = QFileInfo(path).absoluteDir();
         Project p;
         if (version >= 2) {
@@ -489,7 +509,13 @@ namespace acmxvk::timeline {
             c.out = edit["out"].toInt(-1);
             if (c.source < 0 || c.source >= p.media.size() || c.in < 0 || c.out <= c.in || c.out > p.source_frames(c.source))
                 return QString("Invalid or unavailable source range for clip %1.").arg(p.clips.size() + 1);
-            total += c.frames();
+            if (version >= 7 && edit.contains("transition")) {
+                const auto t = edit["transition"].toObject();
+                c.transition = {t["type"].toString(), t["frames"].toInt(), t["vulkan"].toBool()};
+                if (!t["vulkan"].isBool() || c.transition.frames < 2 || c.transition.frames >= c.frames())
+                    return "Invalid transition settings.";
+            }
+            total += c.span();
             if (total > 86400 * p.fps)
                 return "The sequence exceeds 24 hours.";
             c.mute = edit["mute"].toBool();
@@ -502,6 +528,8 @@ namespace acmxvk::timeline {
                 return QString("Clip %1: ").arg(p.clips.size() + 1) + error;
             p.clips.append(c);
         }
+        if (const auto issue = p.validate_transitions(); !issue.isEmpty())
+            return issue;
         if (version >= 4) {
             if (!obj["beat_markers"].isArray() || !obj["peak_markers"].isBool())
                 return "Invalid timeline marker data.";
@@ -618,7 +646,7 @@ namespace acmxvk::timeline {
         const Output &settings = project.output;
         const Processing &fx = project.processing;
         const Reactivity &reaction = project.reactivity;
-        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio()})
+        for (const auto &issue : {settings.validate(), fx.validate(), reaction.validate(), project.validate_audio(), project.validate_transitions(true)})
             if (!issue.isEmpty())
                 return issue;
         if (reaction.external()) {
@@ -666,9 +694,12 @@ namespace acmxvk::timeline {
             return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
         };
         const bool need_track = (reaction.external() && (any_shaders || (reaction.soundtrack && any_audio && !mix))) || (reaction.lane() && any_shaders);
-        int step = 0, total = project.clips.size() * (mix && any_audio ? 2 : 1) + 2 + int(need_track);
-        for (int i = 0; i < project.clips.size(); ++i)
-            total += int(needs_engine(i)) + int(blend(i));
+        int step = 0, total = project.clips.size() + 2 + int(need_track);
+        for (int i = 0; i < project.clips.size(); ++i) {
+            const auto &c = project.clips[i];
+            total += int(needs_engine(i)) + int(blend(i)) + int(mix && any_audio && c.span());
+            total += int(c.span() && (c.transition.frames || (i && project.clips[i - 1].transition.frames)));
+        }
         const auto run = [&](const QString &program, const QStringList &args, const QString &label) -> QString {
             if (cancel)
                 return "Cancelled";
@@ -762,6 +793,7 @@ namespace acmxvk::timeline {
                 return issue;
         }
         int timeline_frame = 0;
+        QString previous;
         for (int i = 0; i < project.clips.size(); ++i) {
             const Clip &c = project.clips[i];
             const Media &m = project.media[c.source];
@@ -792,19 +824,19 @@ namespace acmxvk::timeline {
             if (react)
                 prepare << audio_options(need_track ? "1:a:0" : "0:a:0", need_track ? 0 : skip, c.frames());
             prepare << input;
-            if (any_audio && mix) {
+            if (any_audio && mix && c.span()) {
                 auto args = ffmpeg_options;
-                args << mix_audio(project, timeline_frame, c.frames()) << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << sound;
+                args << mix_audio(project, timeline_frame, c.span()) << "-c:a" << "pcm_s16le" << "-rf64" << "auto" << sound;
                 const auto issue = run(tools.ffmpeg, args, "Mixing audio  /  " + label);
                 if (!issue.isEmpty())
                     return issue;
-            } else if (any_audio) {
+            } else if (any_audio && !mix) {
                 QString stream = reaction.replace_audio() ? "1:a:0" : "0:a:0";
                 if (silent)
                     stream = use_track ? "2:a:0" : "1:a:0";
                 prepare << audio_options(stream, silent || reaction.replace_audio() ? 0 : skip, c.frames()) << "-rf64" << "auto" << sound;
             }
-            timeline_frame += c.frames();
+            timeline_frame += c.span();
             QString error = run(tools.ffmpeg, prepare, "Preparing  /  " + label);
             if (!error.isEmpty())
                 return error;
@@ -881,9 +913,41 @@ namespace acmxvk::timeline {
                 QFile::remove(work.filePath(input));
                 QFile::remove(work.filePath(output));
             }
-            videos += "file " + video.toLatin1() + "\nduration " + seconds(video_frames, project.fps).toLatin1() + "\n";
+            // Keep the processed tail for the next boundary. A preview that
+            // starts inside a transition has no standalone first segment.
+            const int length = video_frames - c.transition.frames;
+            const auto outgoing = video;
+            const bool incoming = i && project.clips[i - 1].transition.frames;
+            if (length && (incoming || c.transition.frames)) {
+                auto args = ffmpeg_options;
+                QString stage = "Trimming overlap";
+                if (incoming) {
+                    const auto &left = project.clips[i - 1];
+                    stage = left.transition.label();
+                    args << transition_arguments(left.transition, project.fps, previous, left.span() + (i == 1 ? warning_frames : 0), video, length);
+                } else {
+                    args << "-i" << video << "-map" << "0:v" << "-c:v" << "copy";
+                }
+                video = "segment" + id + ".mkv";
+                args << "-frames:v" << QString::number(length) << video;
+                error = run(tools.ffmpeg, args, stage + "  /  " + label);
+                if (!error.isEmpty()) {
+                    if (incoming && project.clips[i - 1].transition.vulkan && !cancel)
+                        return "Vulkan transition failed. Use FFmpeg with xfade_vulkan and a Vulkan device, or select CPU in Transitions.\n" + error;
+                    return error;
+                }
+            }
+            if (incoming)
+                QFile::remove(work.filePath(previous));
+            if (c.transition.frames)
+                previous = outgoing;
+            else if (outgoing != video)
+                QFile::remove(work.filePath(outgoing));
+            if (!length)
+                continue;
+            videos += "file " + video.toLatin1() + "\nduration " + seconds(length, project.fps).toLatin1() + "\n";
             if (any_audio)
-                audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.frames(), project.fps).toLatin1() + "\n";
+                audio += "file " + sound.toLatin1() + "\nduration " + seconds(c.span(), project.fps).toLatin1() + "\n";
         }
         if (!write("video.txt", videos) || (any_audio && !write("audio.txt", audio)))
             return "Could not write the temporary edit lists. Check available disk space.";

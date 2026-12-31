@@ -132,6 +132,8 @@ app = project.QtProgram(
         "shaderpass.cpp",
         "syntax.cpp",
         "timeline.cpp",
+        "timeline-transitions.cpp",
+        "timeline-transition-dialog.cpp",
         "timeline-audio.cpp",
         "timeline-audio-dialog.cpp",
         "timeline-beats.cpp",

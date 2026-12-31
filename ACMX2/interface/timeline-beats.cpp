@@ -129,7 +129,7 @@ namespace acmxvk::timeline {
                 return {};
             // A1 follows video edits. Independent tracks and external audio
             // can be read straight through without resetting at each cut.
-            const int count = options.lane == 0 || options.lane == 1 ? clip.frames() : total;
+            const int count = options.lane == 0 || options.lane == 1 ? clip.span() : total;
             QStringList args{"-nostdin", "-v", "error", "-xerror"};
             if (options.lane == -1) {
                 if (project.reactivity.loop)

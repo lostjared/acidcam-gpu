@@ -33,6 +33,20 @@ namespace acmxvk::timeline {
         double elapsed(int frame, double speed, int fps) const;
     };
 
+    // The outgoing tail overlaps the next clip's head. A partial preview
+    // retains the original duration and phase of the overlap.
+    struct Transition {
+        QString type;
+        int frames = 0;
+        bool vulkan = false;
+        int offset = 0;
+        int original = 0;
+        int duration() const { return original ? original : frames; }
+        QString label() const;
+    };
+    const QList<QPair<QString, QString>> &transition_types();
+    QStringList transition_arguments(const Transition &transition, int fps, const QString &previous, int start, const QString &current, int length);
+
     // In and out are project-frame boundaries. Out is excluded.
     struct Clip {
         int source = 0;
@@ -47,7 +61,9 @@ namespace acmxvk::timeline {
         DeepDreamConfiguration dream;
         Keyframes animation;
         double initial_time = 0; // Shader clock at the start of a preview cut.
+        Transition transition;
         int frames() const { return out - in; }
+        int span() const { return frames() - transition.frames; } // Until the next clip starts.
         bool processed() const { return dream.enabled || !shaders.isEmpty() || !dnn.isEmpty() || !gpu.isEmpty(); }
         QJsonObject effects_json(const QDir &base) const;
         QString read_effects(const QJsonObject &object, const QDir &base);
@@ -146,7 +162,9 @@ namespace acmxvk::timeline {
         QVector<int> beat_markers; // Sorted project frames, independent of cuts.
         bool peak_markers = false;
         int source_gain = 100;
-        bool has_mix() const { return !audio_clips.isEmpty() || source_gain != 100; }
+        bool has_mix() const;
+        int transition_limit(int index) const;
+        QString validate_transitions(bool preview = false) const;
         QString validate_audio() const;
         bool audible(int first, int count) const;
         int timeline_offset = 0; // Original start frame of a preview cut.

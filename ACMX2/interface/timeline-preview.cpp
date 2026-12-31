@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
 #include <algorithm>
 
 namespace acmxvk::timeline {
@@ -77,8 +78,11 @@ namespace acmxvk::timeline {
             }
         }
         auto key = job.json(QDir::currentPath());
-        if (!job.clips.isEmpty())
-            key.insert("shader_start", job.clips.first().initial_time);
+        // A preview starting in an overlap can have two running shader clocks.
+        QJsonArray clocks;
+        for (const auto &clip : job.clips)
+            clocks.append(QJsonArray{clip.initial_time, clip.transition.offset, clip.transition.duration()});
+        key.insert("clocks", clocks);
         key.insert("offset", job.timeline_offset);
         key.insert("assets", tools.assets);
         key.insert("files", dependencies);

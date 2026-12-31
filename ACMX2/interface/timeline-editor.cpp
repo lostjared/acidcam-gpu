@@ -71,6 +71,7 @@ namespace acmxvk::timeline {
             std::function<void(int, int)> move_clip;
             std::function<void(int, int, int)> move_audio;
             std::function<void(int)> edit_audio;
+            std::function<void(int)> edit_join;
 
             explicit Tracks(const Project &edit) : project(edit) {
                 setFixedHeight(audio_top + audio_height);
@@ -135,6 +136,14 @@ namespace acmxvk::timeline {
 
             void mouseDoubleClickEvent(QMouseEvent *event) override {
                 const int lane = lane_at(event->pos().y());
+                const int pos = frame(event->pos().x());
+                const int i = project.at(pos);
+                if (event->button() == Qt::LeftButton && event->pos().y() >= 31 && event->pos().y() < audio_top &&
+                    i > 0 && pos - project.start(i) < project.clips[i - 1].transition.frames) {
+                    drag = target = -1;
+                    edit_join(i - 1);
+                    return;
+                }
                 if (lane >= 2 && event->button() == Qt::LeftButton) {
                     audio_drag = -1;
                     edit_audio(audio_at(frame(event->pos().x()), lane));
@@ -170,6 +179,9 @@ namespace acmxvk::timeline {
                             const auto track = soundtrack(project, c, project.start(i));
                             const QString label = track.path.isEmpty() ? "Silent" : basename(track.path);
                             setToolTip(timecode(pos, project.fps) + "  " + label + "\nDrag here to scrub the timeline.");
+                        } else if (i && pos - project.start(i) < project.clips[i - 1].transition.frames) {
+                            const auto &t = project.clips[i - 1].transition;
+                            setToolTip(t.label() + QString("  /  %1 frames\nDouble-click to edit the transition.").arg(t.frames));
                         } else {
                             setToolTip(timecode(pos, project.fps) + "  " + basename(project.media[c.source].path) + "\n" + effects(c));
                         }
@@ -245,28 +257,32 @@ namespace acmxvk::timeline {
                     const Clip &c = project.clips[i];
                     const Media &m = project.media[c.source];
                     const int x = qRound(start * scale);
-                    start += c.frames();
+                    start += c.span();
                     const int w = std::max(1, qRound(start * scale) - x - 2);
                     if (x + w < event->rect().left() || x > event->rect().right())
                         continue;
                     const QPixmap thumb = thumbnails.value(m.path);
-                    const int inset = w > 205 && !thumb.isNull() ? 100 : 0;
+                    const int overlap = i ? project.clips[i - 1].transition.frames : 0;
+                    const int strip_width = overlap ? std::max(3, qRound(overlap * scale)) : 0;
+                    const int inset = w > 205 && !thumb.isNull() ? (overlap ? 54 : 100) : 0;
                     const auto band = [&](int y, int h, QColor color, const QString &text) {
                         p.fillRect(x, y, w, h, color);
                         p.setPen(Qt::white);
-                        const int padding = y < 90 ? inset : 0;
-                        if (w > 14)
+                        const int padding = y == 63 && overlap ? strip_width : y < 90 ? inset : 0;
+                        if (w > padding + 14)
                             p.drawText(QRect(x + 7 + padding, y, w - 12 - padding, h), Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(text, Qt::ElideRight, w - 12 - padding));
                     };
                     const QColor color = colors[c.source % 5];
                     band(31, 32, color, QString::number(i + 1) + "  " + basename(m.path));
                     band(63, 27, color.darker(120), timecode(c.frames(), project.fps));
-                    if (inset)
+                    if (inset && overlap)
+                        p.drawPixmap(x + 4, 34, 46, 26, thumb);
+                    else if (inset)
                         p.drawPixmap(x + 4, 34, 94, 53, thumb);
                     band(93, 36, c.processed() ? QColor("#704078") : QColor("#303341"), effects(c));
                     const auto &r = project.reactivity;
                     const bool muted = c.mute || !project.source_gain || project.output.audio == "none";
-                    const int clip_start = start - c.frames();
+                    const int clip_start = start - c.span();
                     if (!c.animation.curves.isEmpty()) {
                         p.save();
                         p.setBrush(QColor("#ffd576"));
@@ -297,6 +313,23 @@ namespace acmxvk::timeline {
                         sound += "  /  Loading waveform...";
                     band(audio_top, 22, audible ? QColor("#186050") : QColor("#272d35"), sound);
                     draw_waveform(p, event->rect(), x, w, clip_start, start, track, entry);
+                    if (overlap) {
+                        const auto &t = project.clips[i - 1].transition;
+                        const int width = strip_width;
+                        const QRect strip(x, 64, width, 26);
+                        p.fillRect(strip, QColor("#86522d"));
+                        p.setPen(QColor("#ffc47e"));
+                        p.drawLine(strip.topLeft(), strip.bottomRight());
+                        p.drawLine(strip.bottomLeft(), strip.topRight());
+                        if (width > 44) {
+                            p.fillRect(strip.adjusted(4, 4, -4, -4), QColor("#55341f"));
+                            p.setPen(Qt::white);
+                            p.drawText(strip, Qt::AlignCenter, p.fontMetrics().elidedText(t.label(), Qt::ElideRight, width - 10));
+                        }
+                        p.setPen(QColor("#ffc47e"));
+                        p.drawLine(x, audio_top + audio_height - 6, x + width, audio_top + 23);
+                        p.drawLine(x, audio_top + 23, x + width, audio_top + audio_height - 6);
+                    }
                     if (i == selected || i == target) {
                         p.setPen(QPen(i == target ? QColor("#66e7db") : QColor("#ffd36b"), 2));
                         p.drawRect(x + 1, 32, std::max(0, w - 2), extra_top - 39);
@@ -515,6 +548,7 @@ namespace acmxvk::timeline {
             QPushButton *redo = nullptr;
             QPushButton *paste_fx = nullptr;
             QPushButton *presets = nullptr;
+            QPushButton *transitions = nullptr;
             QPushButton *beats = nullptr;
             QPushButton *previous_marker = nullptr;
             QPushButton *next_marker = nullptr;
@@ -911,6 +945,7 @@ namespace acmxvk::timeline {
                     return;
                 snapshot();
                 const Clip copy = project.clips[i];
+                project.clips[i].transition = {};
                 project.clips.insert(i + 1, copy);
                 state.frame = project.start(i + 1);
                 refresh();
@@ -918,6 +953,8 @@ namespace acmxvk::timeline {
             button(edit, "Delete clip", [this] {
                 if (tracks->selected >= 0) {
                     snapshot();
+                    if (tracks->selected > 0)
+                        project.clips[tracks->selected - 1].transition = {};
                     project.clips.removeAt(tracks->selected);
                     refresh();
                 }
@@ -942,6 +979,33 @@ namespace acmxvk::timeline {
                 status->setText(QString("Applied effect preset to clip %1. Undo restores the previous settings.").arg(tracks->selected + 1));
             });
             presets->setToolTip("Save the selected clip's effects or apply a saved preset.");
+            tracks->edit_join = [this](int i) {
+                if (i < 0 || i + 1 >= project.clips.size())
+                    return;
+                stop_monitor();
+                Transition t;
+                bool preview = false;
+                if (!edit_transition(this, project, i, t, preview))
+                    return;
+                const auto old = project.clips[i].transition;
+                if (t.frames != old.frames || t.type != old.type || t.vulkan != old.vulkan) {
+                    snapshot();
+                    project.clips[i].transition = t;
+                }
+                const int start = project.start(i + 1);
+                state.frame = preview ? std::max(0, start - project.fps / 2) : start;
+                refresh();
+                status->setText((t.frames ? t.label() : "Hard cut") + " at " + timecode(start, project.fps));
+                if (preview)
+                    request_preview(PreviewMode::FromPlayhead);
+            };
+            transitions = button(edit, "Transitions...", [this] {
+                int i = tracks->selected;
+                if (i > 0 && (i + 1 == project.clips.size() || state.frame - project.start(i) < project.clips[i - 1].transition.frames))
+                    --i;
+                tracks->edit_join(i);
+            });
+            transitions->setToolTip("Overlap two clips, crossfade their sound and preview the transition.");
             beats = button(edit, "Beats...", [this] {
                 stop_monitor();
                 Project edited = project;
@@ -1167,6 +1231,7 @@ namespace acmxvk::timeline {
                 load_library();
             dirty = true;
             refresh();
+            status->setText(&from == &undo_stack ? "Edit undone." : "Edit restored.");
         }
 
         void Editor::layout_tracks(bool reveal) {
@@ -1198,6 +1263,7 @@ namespace acmxvk::timeline {
             if (markers.isEmpty())
                 project.peak_markers = false;
             beats->setEnabled(!project.clips.isEmpty());
+            transitions->setEnabled(project.clips.size() >= 2);
             beats->setText(markers.isEmpty() ? "Beats..." : QString(project.peak_markers ? "Beats (%1 peaks)..." : "Beats (%1)...").arg(markers.size()));
             previous_marker->setVisible(!markers.isEmpty());
             next_marker->setVisible(!markers.isEmpty());
@@ -1292,8 +1358,9 @@ namespace acmxvk::timeline {
             if (i >= 0) {
                 const Clip &c = project.clips[i];
                 inspector->setTitle(QString("Clip %1   /   Source frames").arg(i + 1));
-                in->setRange(0, c.out - 1);
-                out->setRange(c.in + 1, project.source_frames(c.source));
+                const int minimum = 1 + c.transition.frames + (i ? project.clips[i - 1].transition.frames : 0);
+                in->setRange(0, c.out - minimum);
+                out->setRange(c.in + minimum, project.source_frames(c.source));
                 in->setValue(c.in);
                 out->setValue(c.out);
                 mute->setChecked(c.mute);
@@ -1426,10 +1493,23 @@ namespace acmxvk::timeline {
         void Editor::shift(int src, int dst) {
             if (src < 0 || dst < 0 || dst >= project.clips.size() || src == dst)
                 return;
+            // A transition belongs to the pair. Remove only broken joins.
+            Project edited = project;
+            for (int left : {src - 1, src, dst < src ? dst - 1 : dst})
+                if (left >= 0)
+                    edited.clips[left].transition = {};
+            const bool removed = edited.frames() != project.frames();
+            if (edited.frames() > 86400 * project.fps) {
+                status->setText("Moving this clip would exceed 24 hours.");
+                return;
+            }
             snapshot();
+            project = edited;
             project.clips.move(src, dst);
             state.frame = project.start(dst);
             refresh();
+            if (removed)
+                status->setText("Removed transitions between clips that are no longer adjacent. Undo restores them.");
         }
 
         void Editor::cut() {
@@ -1437,8 +1517,13 @@ namespace acmxvk::timeline {
                 status->setText("Place the playhead inside a clip to split it.");
                 return;
             }
+            Project edited = project;
+            if (!edited.split(state.frame)) {
+                status->setText("Leave at least one frame after the transition before splitting.");
+                return;
+            }
             snapshot();
-            project.split(state.frame);
+            project = edited;
             refresh();
             status->setText("Split at " + timecode(state.frame, project.fps) + ". The right section is selected.");
         }

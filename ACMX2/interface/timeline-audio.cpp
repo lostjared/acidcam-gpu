@@ -2,6 +2,11 @@
 #include <algorithm>
 
 namespace acmxvk::timeline {
+    bool Project::has_mix() const {
+        return !audio_clips.isEmpty() || source_gain != 100 ||
+               std::any_of(clips.cbegin(), clips.cend(), [](const Clip &c) { return c.transition.frames > 0; });
+    }
+
     QString Project::validate_audio() const {
         const int limit = 86400 * fps;
         if (source_gain < 0 || source_gain > 200)
@@ -27,7 +32,8 @@ namespace acmxvk::timeline {
         if (output.audio == "none")
             return false;
         const int i = at(first);
-        if (i >= 0 && source_gain && !clips[i].mute && (reactivity.replace_audio() || media[clips[i].source].audio))
+        const auto heard = [&](int index) { return !clips[index].mute && (reactivity.replace_audio() || media[clips[index].source].audio); };
+        if (i >= 0 && source_gain && (heard(i) || (i && first - start(i) < clips[i - 1].transition.frames && heard(i - 1))))
             return true;
         const int pos = timeline_offset + first;
         for (const auto &c : audio_clips)
@@ -72,15 +78,27 @@ namespace acmxvk::timeline {
         };
         if (!analysis_lane || analysis_lane == 1) {
             const int i = project.at(first);
-            const auto &clip = project.clips[i];
-            const auto &media = project.media[clip.source];
+            const int local = first - project.start(i);
+            const Transition t = i ? project.clips[i - 1].transition : Transition{};
             const auto &r = project.reactivity;
-            if ((!clip.mute || analysis_lane == 1) && project.source_gain) {
-                if (r.replace_audio())
-                    add(r.file, begin, count, 0, project.source_gain, r.loop, nullptr);
-                else if (media.audio)
-                    add(media.path, clip.in + first - project.start(i), count, 0, project.source_gain, false, nullptr);
-            }
+            // Only A1 follows the picture overlap. A2/A3 are mixed once below.
+            const auto source = [&](const Clip &c, bool outgoing) {
+                const auto &media = project.media[c.source];
+                if ((c.mute && analysis_lane != 1) || !project.source_gain || (!r.replace_audio() && !media.audio))
+                    return;
+                const int skip = r.replace_audio() ? begin : c.in + local + (outgoing ? c.span() : 0);
+                const int length = outgoing ? std::min(count, t.frames - local) : count;
+                AudioClip fade;
+                if (local < t.frames) {
+                    fade.in = skip - (local + t.offset);
+                    fade.out = fade.in + t.duration();
+                    (outgoing ? fade.fade_out : fade.fade_in) = t.duration();
+                }
+                add(r.replace_audio() ? r.file : media.path, skip, length, 0, project.source_gain, r.replace_audio() && r.loop, &fade);
+            };
+            source(project.clips[i], false);
+            if (local < t.frames)
+                source(project.clips[i - 1], true);
         }
         for (const auto &c : project.audio_clips) {
             if ((analysis_lane ? c.lane != analysis_lane : c.mute) || !c.gain || !c.overlaps(begin, begin + count))
