@@ -125,8 +125,12 @@ when you close the editor. Timeline editing is exclusive to ACMXVK.
    the selected clip in source frames at the project rate, with Out excluded.
    Drag clips to reorder them. Duplicate, delete, undo and redo work on the
    sequence without modifying the source files.
-4. Select a section. In **Shader chain**, search for a pass, click **Add pass**
-   and use **Up** and **Down** to change the order. **Use live chain** copies
+4. Select a section. In **Shader chain**, type any part of a shader name to
+   filter the results as you type. Search ignores capitalization. Use the
+   arrow keys and **Enter** to add a match, double-click it, or select it and
+   click **Add pass**. Press **Esc** in the search box to clear the filter.
+   The lower list shows the clip's passes in order. Use **Up** and **Down**
+   to reorder them. **Use live chain** copies
    the active pre-passes and selected shader. The compiled library is shared
    by the project. Use **Playback > Build** in the launcher to compile a source
    library before selecting it. An empty chain leaves the video unchanged

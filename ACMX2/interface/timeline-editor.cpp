@@ -238,7 +238,12 @@ namespace acmxvk::timeline {
             QPushButton *cancel = nullptr;
             QListWidget *bin = new QListWidget;
             QListWidget *chain = new QListWidget;
-            QComboBox *shaders = new QComboBox;
+            QStringList shaders;
+            QLineEdit *shader_search = new QLineEdit;
+            QListView *shader_results = new QListView;
+            QStringListModel *matches = new QStringListModel(this);
+            QLabel *match_count = new QLabel;
+            QPushButton *add_pass = nullptr;
             QComboBox *dnn = new QComboBox;
             QComboBox *fps = new QComboBox;
             QComboBox *size = new QComboBox;
@@ -270,6 +275,7 @@ namespace acmxvk::timeline {
             void refresh();
             void select(int pos, bool decode = true);
             void load_library();
+            void filter_shaders();
             void inspect();
             void alter(const std::function<void(Clip &)> &action);
             void add_media(const QStringList &paths);
@@ -422,6 +428,8 @@ namespace acmxvk::timeline {
             panes->addWidget(viewer);
 
             auto *right = new QVBoxLayout(inspector);
+            right->setContentsMargins(5, 4, 5, 4);
+            right->setSpacing(4);
             auto *trim = row(right);
             for (auto *spin : {in, out}) {
                 spin->setKeyboardTracking(false);
@@ -439,29 +447,47 @@ namespace acmxvk::timeline {
             auto *fx = new QWidget;
             fx->setObjectName("effectsPage");
             auto *stack = new QVBoxLayout(fx);
-            shaders->setEditable(true);
-            shaders->setInsertPolicy(QComboBox::NoInsert);
-            shaders->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-            shaders->completer()->setFilterMode(Qt::MatchContains);
-            shaders->completer()->setCompletionMode(QCompleter::PopupCompletion);
-            stack->addWidget(shaders);
+            stack->setContentsMargins(4, 4, 4, 4);
+            stack->setSpacing(4);
+            auto *search = row(stack);
+            shader_search->setPlaceholderText("Type to search shaders...");
+            shader_search->setClearButtonEnabled(true);
+            shader_search->setToolTip("Use Up and Down to select a match, Enter to add it, and Esc to clear the search.");
+            shader_search->installEventFilter(this);
+            search->addWidget(shader_search, 1);
+            search->addWidget(match_count);
+            shader_results->setModel(matches);
+            shader_results->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            shader_results->setUniformItemSizes(true);
+            shader_results->setMinimumHeight(44);
+            shader_results->setAccessibleName("Matching shaders");
+            shader_results->setStyleSheet("QListView {background:#11161d; color:#dfe7f2; border:1px solid #354254; font-size:12px;}"
+                                          "QListView::item {padding:2px 5px;} QListView::item:selected {background:#245681; color:white;}");
+            stack->addWidget(shader_results, 1);
+            connect(shader_search, &QLineEdit::textChanged, this, &Editor::filter_shaders);
             auto *apply = row(stack);
-            button(apply, "+ Add pass", [this] {
-                const QString name = shaders->currentText();
-                if (shaders->findText(name) >= 0)
-                    alter([&](Clip &c) { c.shaders << name; });
-                else
-                    status->setText("Select a compiled shader in the list.");
+            add_pass = button(apply, "+ Add pass", [this] {
+                const auto index = shader_results->currentIndex();
+                if (!index.isValid())
+                    return;
+                const QString name = index.data().toString();
+                alter([&](Clip &c) { c.shaders << name; });
+                shader_search->setFocus();
+                shader_search->selectAll();
             });
+            connect(shader_search, &QLineEdit::returnPressed, add_pass, &QPushButton::click);
+            connect(shader_results, &QListView::activated, add_pass, &QPushButton::click);
             button(apply, "Use live chain", [this] {
                 for (const auto &name : session)
-                    if (shaders->findText(name) < 0) {
+                    if (!shaders.contains(name)) {
                         status->setText("Live pass missing in this library: " + name);
                         return;
                     }
                 alter([&](Clip &c) { c.shaders = session; });
             })->setEnabled(!session.isEmpty());
-            chain->setMinimumHeight(76);
+            chain->setMinimumHeight(44);
+            chain->setStyleSheet("QListWidget {font-size:12px;} QListWidget::item {padding:2px 5px;}");
+            chain->setAccessibleName("Selected shader passes");
             stack->addWidget(chain, 1);
             auto *order = row(stack);
             for (int delta : {-1, 1})
@@ -757,17 +783,29 @@ namespace acmxvk::timeline {
         void Editor::load_library() {
             QStringList entries;
             QString error;
-            shaders->clear();
-            shaders->setToolTip(project.library);
+            shaders.clear();
+            shader_results->setToolTip(project.library);
             if (!acmx2::load_shader_manifest(project.library, entries, error)) {
                 status->setText("Choose a compiled shader library. " + error);
-                return;
+            } else {
+                for (const auto &name : entries)
+                    if (name.endsWith(".spv", Qt::CaseInsensitive))
+                        shaders.append(name);
+                if (shaders.isEmpty())
+                    status->setText("Build the source library with Playback > Build or choose an existing compiled library.");
             }
-            for (const auto &name : entries)
-                if (name.endsWith(".spv", Qt::CaseInsensitive))
-                    shaders->addItem(name);
-            if (!shaders->count())
-                status->setText("Build the source library with Playback > Build or choose an existing compiled library.");
+            const QSignalBlocker block(shader_search);
+            shader_search->clear();
+            filter_shaders();
+        }
+
+        void Editor::filter_shaders() {
+            const QString query = shader_search->text().trimmed();
+            matches->setStringList(query.isEmpty() ? shaders : shaders.filter(query, Qt::CaseInsensitive));
+            const int count = matches->rowCount();
+            match_count->setText(count ? QString("%1 / %2").arg(count).arg(shaders.size()) : "No matches");
+            shader_results->setCurrentIndex(matches->index(0));
+            add_pass->setEnabled(count > 0);
         }
 
         void Editor::inspect() {
@@ -792,7 +830,7 @@ namespace acmxvk::timeline {
                 gpu->setText(c.gpu);
                 for (const QString &name : c.shaders) {
                     auto *item = new QListWidgetItem(name, chain);
-                    if (shaders->findText(name) < 0) {
+                    if (!shaders.contains(name)) {
                         item->setForeground(QColor("#ff8466"));
                         item->setToolTip("Missing from this library");
                     }
@@ -1137,6 +1175,18 @@ namespace acmxvk::timeline {
         }
 
         bool Editor::eventFilter(QObject *watched, QEvent *event) {
+            if (watched == shader_search && event->type() == QEvent::KeyPress) {
+                const int key = static_cast<QKeyEvent *>(event)->key();
+                if (key == Qt::Key_Escape && !shader_search->text().isEmpty()) {
+                    shader_search->clear();
+                    return true;
+                }
+                if ((key == Qt::Key_Up || key == Qt::Key_Down) && matches->rowCount()) {
+                    const int row = shader_results->currentIndex().row() + (key == Qt::Key_Up ? -1 : 1);
+                    shader_results->setCurrentIndex(matches->index(qBound(0, row, matches->rowCount() - 1)));
+                    return true;
+                }
+            }
             if (watched == scroll->viewport() && event->type() == QEvent::Resize)
                 tracks->fit(scroll->viewport()->width(), zoom->value());
             return QDialog::eventFilter(watched, event);
