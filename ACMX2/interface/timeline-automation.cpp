@@ -28,7 +28,7 @@ namespace acmxvk::timeline {
         picker->lineEdit()->setClearButtonEnabled(true);
         picker->lineEdit()->setPlaceholderText("Find a parameter...");
         bar->addWidget(picker);
-        auto *add_lane = new QPushButton("+ Add lane");
+        auto *add_lane = new QPushButton(QIcon(":/icons/timeline/lane.png"), "+ Add lane");
         add_lane->setAutoDefault(false);
         bar->addWidget(add_lane);
         connect(add_lane, &QPushButton::clicked, this, [this] {
@@ -118,7 +118,8 @@ namespace acmxvk::timeline {
         name->setText(name->fontMetrics().elidedText(p.title, Qt::ElideMiddle, 148));
         name->setToolTip(p.title);
         top->addWidget(name, 1);
-        auto *close = new QPushButton("x");
+        auto *close = new QPushButton(QIcon(":/icons/timeline/cancel.png"), QString());
+        close->setStyleSheet("padding:0;");
         close->setFixedSize(23, 23);
         close->setAutoDefault(false);
         close->setToolTip("Hide this lane and keep its keyframes.");
